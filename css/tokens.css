@@ -1,0 +1,122 @@
+/* ==========================================================================
+   Green ERP — Sunlit Warm Workbench Design Tokens
+   Synthesized directly from:
+   - FAJR (fangdesigner.com/fajr): #F5F2EC cream, #256328 forest AAA, #9C2019 crimson, #EB761A warm amber accent
+   - Transitions.dev (transitions.dev): Unified deceleration curve & asymmetric motion clocks
+   - AIMRAN Library (library.aimran.es): Hover pill nav, clean stat card, gliding tooltip, stacked toasts
+   ========================================================================== */
+
+:root {
+  /* FAJR Warm Sunlit Surfaces */
+  --bg-canvas: #F5F2EC;
+  --bg-card: #FFFFFF;
+  --bg-subtle: #EDE8DF;
+  --bg-hover: #E5DED2;
+  --bg-inset: #F9F7F3;
+  --bg-print: #FFFFFF;
+
+  /* Crisp Ink Hierarchy (All >= 5.5:1 WCAG AA / AAA) */
+  --ink-primary: #1F1B18;
+  --ink-secondary: #4D453E;
+  --ink-muted: #6A6058;
+  --ink-on-dark: #FFFFFF;
+
+  /* Brand Structure: Deep Warm Espresso */
+  --espresso: #26201C;
+  --espresso-hover: #191512;
+  --espresso-soft: #EFECE6;
+
+  /* FAJR Forest Green (#256328 vs #F5F2EC = 7.26:1 AAA) */
+  --forest: #256328;
+  --forest-hover: #1D4F20;
+  --forest-ink: #1C4E1F;
+  --forest-soft: #EBF4EC;
+  --forest-border: #BBD8BE;
+
+  /* FAJR Warm Amber (#EB761A — strictly for chart fills, pills, bars, indicator lines; text uses --amber-ink) */
+  --amber: #EB761A;
+  --amber-soft: #FDF2E7;
+  --amber-border: #F2CFA8;
+  --amber-ink: #8C4106;
+
+  /* FAJR Crimson Alert (#9C2019) */
+  --crimson: #9C2019;
+  --crimson-ink: #821812;
+  --crimson-soft: #FCEEEC;
+  --crimson-border: #EBC3BF;
+  --crimson-row: #FFF7F6;
+
+  /* Chart Comparison Series (Warm Earth Tones) */
+  --series-1: #256328;
+  --series-2: #EB761A;
+  --series-3: #D4A13E;
+  --series-4: #4F6D7A;
+  --series-5: #8E6E53;
+  --series-6: #9C2019;
+  --oat: #CFC5B7;
+  --oat-soft: #E3DBD0;
+
+  /* Quiet Borders & Elevation */
+  --border: #E3DDD2;
+  --border-strong: #CFC6B8;
+  --ring-focus: #EB761A;
+  --shadow-hairline: 0 0 0 1px rgba(31, 27, 24, 0.06);
+  --shadow-card: 0 1px 2px rgba(31, 27, 24, 0.04), 0 8px 22px -12px rgba(31, 27, 24, 0.10);
+  --shadow-float: 0 10px 30px -8px rgba(31, 27, 24, 0.18), 0 0 0 1px rgba(31, 27, 24, 0.07);
+  --shadow-pill: 0 1px 3px rgba(31, 27, 24, 0.08);
+
+  /* Typography — Modern Sans First (Zero MingLiU / Zero harsh Consolas on KPIs) */
+  --font-sans: "Inter", "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "Consolas", "Noto Sans TC", "Microsoft JhengHei", monospace;
+
+  --text-xs: 0.8125rem;    /* 13px floor */
+  --text-sm: 0.875rem;     /* 14px */
+  --text-base: 0.9375rem;  /* 15px */
+  --text-md: 1.0625rem;    /* 17px */
+  --text-lg: 1.1875rem;    /* 19px */
+  --text-xl: 1.4375rem;    /* 23px */
+  --text-kpi: clamp(1.65rem, 2.2vw, 2.05rem);
+
+  /* Spatial Grid */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+
+  /* Corner Radii */
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 18px;
+  --radius-full: 9999px;
+
+  /* Transitions.dev Unified Motion Tokens */
+  --ease-erp: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-smooth: cubic-bezier(0.25, 0.1, 0.25, 1);
+
+  --dur-tt-out: 50ms;
+  --dur-fast: 150ms;       /* dropdown close / tooltip in */
+  --dur-base: 250ms;       /* tabs sliding / accordion / dropdown open / toast close */
+  --dur-card: 300ms;       /* card resize */
+  --dur-toast-in: 350ms;   /* toast open */
+  --dur-num: 455ms;        /* Number subtle change */
+
+  /* Number subtle change parameters (transitions.dev) */
+  --subtle-distance: 0.14em;
+  --subtle-blur: 0.042em;
+
+  --container-max: 1160px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
