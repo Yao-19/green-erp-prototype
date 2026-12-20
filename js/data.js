@@ -144,42 +144,110 @@
         "南港車站": 19.8, "汐止車站": 13.4, "基隆車站": 0
       }
     },
+    skuCatalog: [
+      {
+        id: "sku-flour-tw",
+        name: "國產高筋麵粉 (25kg/袋)",
+        unitLabel: "袋",
+        unitWeightKg: 25,
+        lengthCm: 50,
+        widthCm: 40,
+        heightCm: 20,
+        unitVolCbm: 0.04,
+        unitPrice: 650,
+        builtin: true
+      },
+      {
+        id: "sku-cake-jp",
+        name: "日本進口蛋糕粉 (25kg/袋)",
+        unitLabel: "袋",
+        unitWeightKg: 25,
+        lengthCm: 50,
+        widthCm: 40,
+        heightCm: 20,
+        unitVolCbm: 0.04,
+        unitPrice: 1850,
+        builtin: true
+      },
+      {
+        id: "sku-butter-fr",
+        name: "法國愛樂薇奶油 (10kg/箱)",
+        unitLabel: "箱",
+        unitWeightKg: 10,
+        lengthCm: 40,
+        widthCm: 25,
+        heightCm: 20,
+        unitVolCbm: 0.02,
+        unitPrice: 3400,
+        builtin: true
+      },
+      {
+        id: "sku-box-8",
+        name: "8吋透明蓋蛋糕盒 (100入/箱)",
+        unitLabel: "箱",
+        unitWeightKg: 8,
+        lengthCm: 61,
+        widthCm: 60,
+        heightCm: 60,
+        unitVolCbm: 0.22,
+        unitPrice: 1800,
+        builtin: true
+      },
+      {
+        id: "sku-box-6",
+        name: "6吋瓦楞蛋糕紙盒 (100入/箱)",
+        unitLabel: "箱",
+        unitWeightKg: 11,
+        lengthCm: 65,
+        widthCm: 64,
+        heightCm: 60,
+        unitVolCbm: 0.25,
+        unitPrice: 1250,
+        builtin: true
+      }
+    ],
     orders: [
       {
-        id: "B", stop: "板橋車站", district: "新北市板橋區", seq: 1, selected: true,
+        id: "B", skuId: "sku-flour-tw", stop: "板橋車站", district: "新北市板橋區", seq: 1, selected: true,
         lat: 25.0143, lng: 121.4638,
         item: "國產高筋麵粉 (25kg/袋)", qty: 12, unitLabel: "袋", unitPrice: 650, salesAmount: 7800,
-        w_kg: 300, vol: 0.48, direct_km: 6.9, gross: 2524
+        unitWeightKg: 25, unitVolCbm: 0.04, lengthCm: 50, widthCm: 40, heightCm: 20,
+        w_kg: 300, vol: 0.48, direct_km: 6.9, gross: 2524, grossOverride: false
       },
       {
-        id: "A", stop: "台北車站", district: "臺北市中正區", seq: 2, selected: true,
+        id: "A", skuId: "sku-flour-tw", stop: "台北車站", district: "臺北市中正區", seq: 2, selected: true,
         lat: 25.0478, lng: 121.5170,
         item: "國產高筋麵粉 (25kg/袋)", qty: 16, unitLabel: "袋", unitPrice: 650, salesAmount: 10400,
-        w_kg: 400, vol: 0.64, direct_km: 7.3, gross: 3365
+        unitWeightKg: 25, unitVolCbm: 0.04, lengthCm: 50, widthCm: 40, heightCm: 20,
+        w_kg: 400, vol: 0.64, direct_km: 7.3, gross: 3365, grossOverride: false
       },
       {
-        id: "C", stop: "台北101", district: "臺北市信義區", seq: 3, selected: true,
+        id: "C", skuId: "sku-cake-jp", stop: "台北101", district: "臺北市信義區", seq: 3, selected: true,
         lat: 25.0339, lng: 121.5645,
         item: "日本進口蛋糕粉 (25kg/袋)", qty: 5, unitLabel: "袋", unitPrice: 1850, salesAmount: 9250,
-        w_kg: 125, vol: 0.20, direct_km: 21.2, gross: 2993
+        unitWeightKg: 25, unitVolCbm: 0.04, lengthCm: 50, widthCm: 40, heightCm: 20,
+        w_kg: 125, vol: 0.20, direct_km: 21.2, gross: 2993, grossOverride: false
       },
       {
-        id: "D", stop: "南港車站", district: "臺北市南港區", seq: 4, selected: true,
+        id: "D", skuId: "sku-butter-fr", stop: "南港車站", district: "臺北市南港區", seq: 4, selected: true,
         lat: 25.0531, lng: 121.6070,
         item: "法國愛樂薇奶油 (10kg/箱)", qty: 3, unitLabel: "箱", unitPrice: 3400, salesAmount: 10200,
-        w_kg: 30, vol: 0.06, direct_km: 24.2, gross: 3301
+        unitWeightKg: 10, unitVolCbm: 0.02, lengthCm: 40, widthCm: 25, heightCm: 20,
+        w_kg: 30, vol: 0.06, direct_km: 24.2, gross: 3301, grossOverride: false
       },
       {
-        id: "E", stop: "汐止車站", district: "新北市汐止區", seq: 5, selected: true,
+        id: "E", skuId: "sku-box-8", stop: "汐止車站", district: "新北市汐止區", seq: 5, selected: true,
         lat: 25.0681, lng: 121.6615,
         item: "8吋透明蓋蛋糕盒 (100入/箱)", qty: 2, unitLabel: "箱", unitPrice: 1800, salesAmount: 3600,
-        w_kg: 16, vol: 0.44, direct_km: 26.6, gross: 1165
+        unitWeightKg: 8, unitVolCbm: 0.22, lengthCm: 61, widthCm: 60, heightCm: 60,
+        w_kg: 16, vol: 0.44, direct_km: 26.6, gross: 1165, grossOverride: false
       },
       {
-        id: "F", stop: "基隆車站", district: "基隆市仁愛區", seq: 6, selected: true,
+        id: "F", skuId: "sku-box-6", stop: "基隆車站", district: "基隆市仁愛區", seq: 6, selected: true,
         lat: 25.1317, lng: 121.7393,
         item: "6吋瓦楞蛋糕紙盒 (100入/箱)", qty: 1, unitLabel: "箱", unitPrice: 1250, salesAmount: 1250,
-        w_kg: 11, vol: 0.25, direct_km: 37.2, gross: 405
+        unitWeightKg: 11, unitVolCbm: 0.25, lengthCm: 65, widthCm: 64, heightCm: 60,
+        w_kg: 11, vol: 0.25, direct_km: 37.2, gross: 405, grossOverride: false
       }
     ],
     sampleCsv: [

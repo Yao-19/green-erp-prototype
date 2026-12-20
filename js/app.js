@@ -1,9 +1,12 @@
 /* ==========================================================================
-   Green ERP — Sunlit Warm Workbench Controller
-   Real UI/UX components integrated from:
-   - FAJR (fangdesigner.com/fajr): Warm sunlit surfaces, rounded-cap donut, capsule meters
-   - AIMRAN Library (library.aimran.es): Hover pill navbar, clean stat cards, gliding toolbar tooltip, animated status toggle, stacked toasts
-   - Transitions.dev (transitions.dev): Number subtle change, sliding tabs, grid accordion, origin-aware menu dropdown
+   Green ERP — Sunlit Warm Workbench Controller (V1 Plus)
+   100% preserves V1's beloved warm visual identity (FAJR + AIMRAN + Transitions.dev)
+   Upgraded with:
+   - Auto-applied optimal route & delivery mode/hybrid split by default
+   - Mutually exclusive segmented dispatch toggle [ 併車自送 | 改派零擔 ] (zero checkboxes)
+   - Built-in SKU catalog + Add Order & Add New SKU warm centered modals (unit weight/L×W×H × qty)
+   - Press-and-hold drag-and-drop stop reordering (switches to manual route with 1-click auto restore)
+   - Temporary preview toggle between Single-Page Flow & Equal-Level Tabs (zero fake step numbers)
    ========================================================================== */
 (function (global) {
   "use strict";
@@ -20,36 +23,60 @@
     };
   }
 
-  function cloneOrders(list) {
-    return list.map(function (o, idx) {
-      return Object.assign({ selected: true, seq: idx + 1 }, o);
+  function cloneSkus(list) {
+    return (list || []).map(function (s) {
+      return Object.assign({}, s);
     });
   }
 
+  function cloneOrders(list) {
+    return (list || []).map(function (o, idx) {
+      return Object.assign({
+        selected: true,
+        seq: idx + 1,
+        grossOverride: false
+      }, o);
+    });
+  }
+
+  function round1(n) { return Math.round(n * 10) / 10; }
+  function round3(n) { return Math.round(n * 1000) / 1000; }
+
   var params = new URLSearchParams(global.location.search);
-  var stageParam = parseInt(params.get("stage"), 10);
-  var initialStage = (!isNaN(stageParam) && stageParam >= 1 && stageParam <= 4) ? stageParam : 1;
+  var stepParam = parseInt(params.get("step"), 10);
+  var initialStep = (!isNaN(stepParam) && stepParam >= 1 && stepParam <= 4) ? stepParam : 1;
+
+  var STEP_META = [
+    { id: 1, label: "訂單池" },
+    { id: 2, label: "運費比價" },
+    { id: 3, label: "拆帳與碳排" },
+    { id: 4, label: "毛利與憑證" }
+  ];
 
   var state = {
-    stage: initialStage,
+    step: initialStep, // 1: 訂單池 -> 2: 運費比價 -> 3: 拆帳與碳排 -> 4: 毛利與憑證
+    routeMode: "auto", // "auto" | "manual"
     depot: BASE.depot || "五股倉",
     depotCoords: Object.assign({}, BASE.depotCoords || { lat: 25.0672, lng: 121.4526 }),
     weightStandard: BASE.defaultWeightStandard || "eu_road",
     carbonStandard: BASE.defaultCarbonStandard || "defra_2024",
     modeOverride: null,
     ltlOrderIds: [],
-    preOptSnapshot: null,
+    lastOptBest: null,
+    lastDispatchChange: null,
     pricing: deepClonePricing(BASE.defaultPricing),
+    skus: cloneSkus(BASE.skuCatalog),
     orders: cloneOrders(BASE.orders),
     sourceLabel: "德麥 113 年財報基準",
     selectedOrderId: "F",
     stage3ChartTab: "unloading", // "unloading" | "margin"
     csvMenuOpen: false,
     mapOpen: false,
-    mapTarget: "B", // "depot" | order.id
+    mapTarget: "B",
     mapFitNext: true,
     routeGeometry: null,
     distanceMode: "matrix", // "matrix" | "osrm" | "estimated" | "routing"
+    modal: null, // null | { type: "addOrder"|"addSku", editOrderId?, returnToOrderDraft?, draft: {} }
     tableExpanded: {
       stage1: false,
       stage3: false
@@ -58,15 +85,27 @@
       dataSources: false,
       routeDetail: false,
       pricingEditor: false,
+      hybridDetail: true,
       legBreakdown: false,
       batchAudit: false
     },
     errorMsg: ""
   };
 
-  // Track previous rendered KPI strings for Transitions.dev Number Subtle Change
   var prevNumMap = {};
   var prevValMap = {};
+  var renderTimer = null;
+  var isRendering = false;
+  var pendingRender = false;
+  var activeDragCleanup = null;
+
+  function scheduleRender() {
+    if (renderTimer) return;
+    renderTimer = setTimeout(function () {
+      renderTimer = null;
+      render();
+    }, 0);
+  }
 
   // ========================================================================
   // Helpers & Icons
@@ -77,7 +116,7 @@
   function fmt3(v) { return Number(v).toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 }); }
   function sfmt1(v) { var n = Number(v); return (n >= 0 ? "+" : "-") + fmt1(Math.abs(n)); }
   function esc(str) {
-    return String(str)
+    return String(str == null ? "" : str)
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
@@ -90,23 +129,27 @@
       leaf: '<path d="M11 20A7 7 0 0 1 9.8 6.1C15.5 5 17 4.48 19 2c1 2 2 4.18 2 8 0 5.5-4.78 10-10 10Z"/><path d="M2 21c0-3 1.85-5.36 5.08-6C9.5 14.52 12 13 13 12"/>',
       upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>',
       download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>',
-      arrowRight: '<line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>',
-      arrowLeft: '<line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>',
       chevronDown: '<polyline points="6 9 12 15 18 9"/>',
-      up: '<polyline points="18 15 12 9 6 15"/>',
-      down: '<polyline points="6 9 12 15 18 9"/>',
       printer: '<polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
       rotate: '<polyline points="1 4 1 10 7 10"/><path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"/>',
       alert: '<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/>',
       mapPin: '<path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>',
       search: '<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>',
       external: '<path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/>',
-      sparkle: '<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>'
+      sparkle: '<path d="m12 3-1.9 5.8a2 2 0 0 1-1.3 1.3L3 12l5.8 1.9a2 2 0 0 1 1.3 1.3L12 21l1.9-5.8a2 2 0 0 1 1.3-1.3L21 12l-5.8-1.9a2 2 0 0 1-1.3-1.3Z"/>',
+      plus: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
+      box: '<path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z"/><polyline points="3.27 6.96 12 12.01 20.73 6.96"/><line x1="12" y1="22.08" x2="12" y2="12"/>',
+      grip: '<circle cx="9" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.3" fill="currentColor" stroke="none"/>',
+      edit: '<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>',
+      trash: '<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+      close: '<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>',
+      arrowLeft: '<line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/>',
+      arrowRight: '<line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/>',
+      truck: '<rect x="1" y="3" width="15" height="13"/><polygon points="16 8 20 8 23 11 23 16 16 16 16 8"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/>'
     };
     return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="flex-shrink:0">' + (p[name] || "") + "</svg>";
   }
 
-  // AIMRAN Stacked Toasts (uv-toast-stack, max 3 visible with depth scale)
   function pushToast(msg) {
     var stack = document.getElementById("toastStack");
     if (!stack) return;
@@ -114,14 +157,10 @@
     item.className = "toast-item";
     item.textContent = msg;
     stack.insertBefore(item, stack.firstChild);
-
-    while (stack.children.length > 3) {
-      stack.removeChild(stack.lastChild);
-    }
+    while (stack.children.length > 3) stack.removeChild(stack.lastChild);
     Array.prototype.forEach.call(stack.children, function (el, idx) {
       el.style.setProperty("--i", String(idx));
     });
-
     setTimeout(function () {
       item.classList.add("is-leaving");
       setTimeout(function () {
@@ -133,16 +172,13 @@
     }, 2400);
   }
 
-  // Transitions.dev Number Subtle Change (only animate changed digits)
   function renderAnimatedNum(key, text, rawNum) {
     var prevText = prevNumMap[key];
     var prevVal = prevValMap[key];
     prevNumMap[key] = text;
     prevValMap[key] = rawNum;
 
-    if (!prevText || prevText === text) {
-      return esc(text);
-    }
+    if (!prevText || prevText === text) return esc(text);
     var dir = (typeof rawNum === "number" && typeof prevVal === "number" && rawNum < prevVal) ? -1 : 1;
     var maxLen = Math.max(prevText.length, text.length);
     var oldPad = prevText.padStart(maxLen, " ");
@@ -164,10 +200,137 @@
     return out;
   }
 
+  // ========================================================================
+  // SKU Helpers & Automatic Qty Linkage
+  // ========================================================================
+
+  function getSkuById(skuId) {
+    return state.skus.find(function (s) { return s.id === skuId; }) || null;
+  }
+
+  function computeSkuUnitVol(sku) {
+    if (!sku) return 0.04;
+    if (typeof sku.unitVolCbm === "number" && sku.unitVolCbm > 0) return sku.unitVolCbm;
+    var l = Number(sku.lengthCm) || 0;
+    var w = Number(sku.widthCm) || 0;
+    var h = Number(sku.heightCm) || 0;
+    return Math.max(0.001, round3((l * w * h) / 1000000));
+  }
+
+  function computeSkuOrderMetrics(sku, qty) {
+    var q = Math.max(1, Number(qty) || 1);
+    var uw = Number(sku.unitWeightKg) || 1;
+    var uv = computeSkuUnitVol(sku);
+    var up = Number(sku.unitPrice) || 0;
+    var w_kg = round1(uw * q);
+    var vol = round3(uv * q);
+    var salesAmount = Math.round(up * q);
+    var gross = Math.round(salesAmount * BASE.grossMarginRate);
+    return {
+      qty: q,
+      unitWeightKg: uw,
+      unitVolCbm: uv,
+      unitPrice: up,
+      w_kg: w_kg,
+      vol: vol,
+      salesAmount: salesAmount,
+      gross: gross
+    };
+  }
+
+  function applySkuQtyToOrder(order, nextQty) {
+    var q = Math.max(1, Math.round(Number(nextQty) || 1));
+    var sku = getSkuById(order.skuId);
+    var uw = sku ? sku.unitWeightKg : (order.unitWeightKg || (order.qty > 0 ? order.w_kg / order.qty : order.w_kg));
+    var uv = sku ? computeSkuUnitVol(sku) : (order.unitVolCbm || (order.qty > 0 ? order.vol / order.qty : order.vol));
+    var up = sku ? sku.unitPrice : (order.unitPrice || 0);
+
+    order.qty = q;
+    order.unitWeightKg = uw;
+    order.unitVolCbm = uv;
+    order.unitPrice = up;
+    if (sku) {
+      order.item = sku.name;
+      order.unitLabel = sku.unitLabel;
+      order.lengthCm = sku.lengthCm;
+      order.widthCm = sku.widthCm;
+      order.heightCm = sku.heightCm;
+    }
+    order.w_kg = round1(uw * q);
+    order.vol = round3(uv * q);
+    order.salesAmount = Math.round(up * q);
+    if (!order.grossOverride && up > 0) {
+      order.gross = Math.round(order.salesAmount * BASE.grossMarginRate);
+    }
+  }
+
+  function nextOrderId() {
+    var used = {};
+    state.orders.forEach(function (o) { used[o.id] = true; });
+    var letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    for (var i = 0; i < letters.length; i++) {
+      if (!used[letters[i]]) return letters[i];
+    }
+    var n = state.orders.length + 1;
+    while (used["O" + n]) n++;
+    return "O" + n;
+  }
+
   function getSortedOrders() {
     return state.orders.slice().sort(function (a, b) {
       return (a.seq || 0) - (b.seq || 0);
     });
+  }
+
+  // ========================================================================
+  // Auto-Optimization Engine (Runs by default unless manually overridden)
+  // ========================================================================
+
+  function syncAutoOptimization() {
+    var selected = state.orders.filter(function (o) { return o.selected !== false; });
+    if (selected.length === 0) {
+      state.lastOptBest = null;
+      return null;
+    }
+    var opt = CALC.optimizeTripPlan({
+      orders: state.orders,
+      depot: state.depot,
+      depotCoords: state.depotCoords,
+      distanceMatrix: BASE.distanceMatrix,
+      weightStandard: state.weightStandard,
+      carbonStandard: state.carbonStandard,
+      pricing: state.pricing,
+      modeOverride: state.modeOverride,
+      ltlOrderIds: state.ltlOrderIds
+    });
+    state.lastOptBest = opt.best;
+
+    if (state.routeMode === "auto") {
+      var prevOrderSeq = getSortedOrders().filter(function (o) { return o.selected !== false; }).map(function (o) { return o.id; }).join(",");
+      var seqMap = {};
+      opt.best.orderedIds.forEach(function (id, idx) { seqMap[id] = idx + 1; });
+      var offset = opt.best.orderedIds.length;
+      opt.best.ltlOrderIds.forEach(function (id, idx) { seqMap[id] = offset + idx + 1; });
+      var unselectedOffset = offset + opt.best.ltlOrderIds.length;
+      state.orders.forEach(function (o) {
+        if (seqMap[o.id]) {
+          o.seq = seqMap[o.id];
+        } else {
+          o.seq = ++unselectedOffset;
+        }
+      });
+      var nextOrderSeq = getSortedOrders().filter(function (o) { return o.selected !== false; }).map(function (o) { return o.id; }).join(",");
+      if (prevOrderSeq !== nextOrderSeq) {
+        state.orders.forEach(function (o) {
+          delete o.leg_km_override;
+          delete o.return_km_override;
+        });
+        state.routeGeometry = null;
+      }
+      state.ltlOrderIds = opt.best.ltlOrderIds.slice();
+      state.modeOverride = opt.best.ltlOrderIds.length > 0 ? "hybrid" : opt.best.mode;
+    }
+    return opt;
   }
 
   function computeResult() {
@@ -176,6 +339,7 @@
       return { ok: false, reason: "empty", message: "尚未勾選任何訂單，請至少勾選 1 筆以啟動試算。" };
     }
     try {
+      var opt = syncAutoOptimization();
       var res = CALC.allocateTrip({
         orders: state.orders,
         depot: state.depot,
@@ -191,7 +355,7 @@
         var firstLoss = res.orders.find(function (o) { return o.isLoss; });
         state.selectedOrderId = firstLoss ? firstLoss.id : res.orders[res.orders.length - 1].id;
       }
-      return { ok: true, data: res };
+      return { ok: true, data: res, opt: opt };
     } catch (err) {
       return { ok: false, reason: "error", message: err && err.message ? err.message : "試算失敗。" };
     }
@@ -217,7 +381,7 @@
     var rows = ["訂單,目的地,順序,實重_kg,材積_CBM,計費重_kg,累計距_km,原毛利,分攤運費,真實淨利,碳排_kgCO2e,方案,重量標準,碳排標準"];
     res.orders.forEach(function (o) {
       rows.push([
-        o.id, o.stop, o.seq, o.w_kg, o.vol.toFixed(1), o.cw_kg.toFixed(1),
+        o.id, o.stop, o.seq, o.w_kg, o.vol.toFixed(2), o.cw_kg.toFixed(1),
         o.cum_km.toFixed(1), o.gross, o.allocatedCost.toFixed(1), o.netProfit.toFixed(1),
         o.co2e.toFixed(4), res.activeModeLabel, res.weightStandard.label, res.carbonStandard.key
       ].join(","));
@@ -241,14 +405,24 @@
 
   function handleCsvText(text, label) {
     try {
-      var parsed = CALC.parseOrdersCsv(text);
+      var parsed = CALC.parseOrdersCsv(text).map(function (o) {
+        return Object.assign({
+          qty: 1,
+          unitLabel: "批",
+          unitWeightKg: o.w_kg,
+          unitVolCbm: o.vol,
+          grossOverride: true
+        }, o);
+      });
       state.orders = parsed;
       state.sourceLabel = label || ("自訂 " + parsed.length + " 筆");
       state.errorMsg = "";
+      state.routeMode = "auto";
       state.modeOverride = null;
+      state.ltlOrderIds = [];
       state.csvMenuOpen = false;
       render();
-      pushToast("已匯入並重算：" + state.sourceLabel);
+      pushToast("已匯入並自動最佳化：" + state.sourceLabel);
     } catch (err) {
       state.errorMsg = err && err.message ? err.message : "CSV 格式不符。";
       state.csvMenuOpen = false;
@@ -257,7 +431,7 @@
   }
 
   // ========================================================================
-  // FAJR Thick Rounded-Cap Segmented Donut Chart (Stage 03)
+  // Solid Standard SVG Pie Chart (Clean Contiguous Wedges — Zero Gaps/Caps)
   // ========================================================================
 
   function buildFajrDonutCard(res) {
@@ -265,52 +439,58 @@
       "var(--series-1)", "var(--series-4)", "var(--series-3)",
       "var(--series-5)", "var(--series-2)", "var(--series-6)"
     ];
-    var orders = res.orders;
+    var orders = res.orders.slice().sort(function (a, b) { return b.allocatedCost - a.allocatedCost; });
     var total = res.totals.total_cost;
-    var r = 74;
+    var r = 92;
     var cx = 105;
     var cy = 105;
-    var circ = 2 * Math.PI * r;
-    var gap = orders.length > 1 ? 14 : 0;
 
-    var offset = 0;
-    var arcs = "";
-    var legendHtml = "";
-
-    // Sort legend descending by allocated cost so biggest cost drivers stand out immediately
     var colorById = {};
     orders.forEach(function (o, idx) {
-      colorById[o.id] = o.isLoss ? (idx === orders.length - 1 ? "var(--crimson)" : "var(--amber)") : palette[idx % 4];
+      colorById[o.id] = o.isLoss ? "var(--crimson)" : palette[idx % palette.length];
     });
 
+    var startAngle = -Math.PI / 2;
+    var slices = "";
+    if (orders.length === 1) {
+      slices = '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="' + colorById[orders[0].id] + '" stroke="var(--bg-card)" stroke-width="2"/>';
+    } else {
+      orders.forEach(function (o) {
+        var share = total > 0 ? o.allocatedCost / total : 0;
+        if (share <= 0) return;
+        var sweep = share * Math.PI * 2;
+        var endAngle = startAngle + sweep;
+        var x1 = cx + r * Math.cos(startAngle);
+        var y1 = cy + r * Math.sin(startAngle);
+        var x2 = cx + r * Math.cos(endAngle);
+        var y2 = cy + r * Math.sin(endAngle);
+        var largeArc = sweep > Math.PI ? 1 : 0;
+        var d = "M " + cx + " " + cy + " L " + x1.toFixed(2) + " " + y1.toFixed(2) +
+          " A " + r + " " + r + " 0 " + largeArc + " 1 " + x2.toFixed(2) + " " + y2.toFixed(2) + " Z";
+        slices += '<path d="' + d + '" fill="' + colorById[o.id] + '" stroke="var(--bg-card)" stroke-width="1.8" stroke-linejoin="round">' +
+          "<title>訂單 " + esc(o.id + " · " + o.stop) + "：$" + fmt1(o.allocatedCost) + "（" + (o.costShare * 100).toFixed(1) + "%）</title></path>";
+        startAngle = endAngle;
+      });
+    }
+
+    var legendHtml = "";
     orders.forEach(function (o) {
-      var share = total > 0 ? o.allocatedCost / total : 0;
-      var rawLen = share * circ;
-      var drawLen = Math.max(4, rawLen - gap);
-      var strokeColor = colorById[o.id];
-      arcs += '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="' + strokeColor + '" stroke-width="22" stroke-linecap="round" ' +
-        'stroke-dasharray="' + drawLen.toFixed(2) + " " + (circ - drawLen).toFixed(2) + '" ' +
-        'stroke-dashoffset="' + (-offset).toFixed(2) + '" transform="rotate(-90 ' + cx + " " + cy + ')"/>';
-      offset += rawLen;
-    });
-
-    orders.slice().sort(function (a, b) { return b.allocatedCost - a.allocatedCost; }).forEach(function (o) {
       var pct = (o.costShare * 100).toFixed(1);
       legendHtml += '<button type="button" class="donut-leg-item" data-jump-order="' + esc(o.id) + '">' +
         '<span class="donut-leg-left"><i class="donut-swatch" style="background:' + colorById[o.id] + '"></i>' + esc(o.id + " · " + o.stop) + "</span>" +
-        '<span class="donut-leg-right">$' + fmt0(o.allocatedCost) + ' <span style="color:var(--ink-muted);font-weight:500;">(' + pct + "%)</span></span>" +
+        '<span class="donut-leg-right">$' + fmt1(o.allocatedCost) + ' <span style="color:var(--ink-muted);font-weight:500;">(' + pct + "%)</span></span>" +
         "</button>";
     });
 
     return '<section class="card">' +
-      '<div class="card-head" style="margin-bottom:10px;"><div><h2 class="card-title">整趟運費分攤占比</h2><div class="card-sub">一眼看清各單分擔比例（點圖例直達憑證）</div></div></div>' +
+      '<div class="card-head" style="margin-bottom:10px;"><div><h2 class="card-title">整趟運費分攤占比</h2><div class="card-sub">各筆訂單實際分攤之運費比例（點圖例直達憑證）</div></div></div>' +
       '<div class="donut-wrap">' +
       '<div class="donut-svg-box">' +
-      '<svg viewBox="0 0 210 210" role="img" aria-label="整趟運費分攤環狀圖">' +
-      '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="none" stroke="var(--bg-subtle)" stroke-width="22"/>' +
-      arcs + "</svg>" +
-      '<div class="donut-center"><span class="donut-center-k">總分攤運費</span><span class="donut-center-v">$' + fmt0(total) + "</span></div>" +
+      '<svg viewBox="0 0 210 210" role="img" aria-label="整趟運費分攤圓餅圖">' +
+      '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="var(--bg-subtle)"/>' +
+      slices + "</svg>" +
       "</div>" +
+      '<div class="pie-total-line">整趟總分攤運費：NT$ ' + fmt1(total) + "</div>" +
       '<div class="donut-legend">' + legendHtml + "</div>" +
       "</div></section>";
   }
@@ -331,42 +511,49 @@
   }
 
   // ========================================================================
-  // 1. Header — AIMRAN Cursor-Following Pill Navbar (No Checkmarks!)
+  // Header — Centered 4-Page Menu (Always Persistent) + Top-Right Prev/Next Controls
   // ========================================================================
 
-  function renderHeader() {
-    var navs = [
-      { id: 1, code: "01", label: "訂單池" },
-      { id: 2, code: "02", label: "運費比價" },
-      { id: 3, code: "03", label: "拆帳與碳排" },
-      { id: 4, code: "04", label: "毛利與憑證" }
-    ];
-
-    var itemsHtml = navs.map(function (n) {
-      var act = state.stage === n.id;
-      return '<button type="button" class="hp-item" data-stage="' + n.id + '"' + (act ? ' aria-current="page"' : "") + '>' +
-        '<span class="hp-idx">' + n.code + "</span><span>" + n.label + "</span></button>";
+  function renderHeader(outcome) {
+    var canProceed = !outcome || outcome.ok;
+    var navItemsHtml = STEP_META.map(function (s) {
+      var isCurr = s.id === state.step;
+      return '<button type="button" class="hp-item" data-go-step="' + s.id + '"' + (isCurr ? ' aria-current="page"' : "") + ">" +
+        "<span>" + esc(s.label) + "</span></button>";
     }).join("");
+
+    var prevStep = state.step > 1 ? STEP_META[state.step - 2] : null;
+    var nextStep = state.step < 4 ? STEP_META[state.step] : null;
+
+    var prevHtml = prevStep
+      ? '<button type="button" class="header-step-btn" id="headerPrevBtn" data-go-step="' + prevStep.id + '">' + icon("arrowLeft", 14) + " 上一步</button>"
+      : "";
+    var nextHtml = nextStep
+      ? '<button type="button" class="header-step-btn is-next" id="headerNextBtn" data-go-step="' + nextStep.id + '"' + (canProceed ? "" : " disabled") + '>下一步<span class="next-step-detail">：' + esc(nextStep.label) + "</span> " + icon("arrowRight", 14) + "</button>"
+      : '<button type="button" class="header-step-btn is-next" id="headerPrintBtn">' + icon("printer", 14) + " 列印憑證</button>";
 
     return '<header class="app-header">' +
       '<div class="header-inner">' +
+      '<div class="header-brand-col">' +
       '<button type="button" class="brand-btn" id="brandHomeBtn">' +
       '<span class="brand-mark">' + icon("leaf", 18) + "</span>" +
       '<span><span class="brand-name" style="display:block;">Green ERP</span><span class="brand-sub" style="display:block;">' + esc(BASE.company.replace("股份有限公司", "") + " · " + state.depot) + "</span></span>" +
-      "</button>" +
-      '<nav class="hp-nav" aria-label="系統模組導覽"><div class="hp-list" id="hpNavList">' +
+      "</button></div>" +
+      '<div class="header-nav-col">' +
+      '<nav class="hp-nav" aria-label="功能頁面選單"><div class="hp-list" id="hpNavList">' +
       '<span class="hp-pill" id="hpPill" aria-hidden="true"></span>' +
-      itemsHtml +
+      navItemsHtml +
       '<span class="hp-line" id="hpLine" aria-hidden="true"></span>' +
-      "</div></nav>" +
+      "</div></nav></div>" +
+      '<div class="header-actions-col">' + prevHtml + nextHtml + "</div>" +
       "</div></header>";
   }
 
   // ========================================================================
-  // Stage 01 — 訂單池與人工併單（Clean Stat Cards + Origin Dropdown + Status Switch）
+  // Module 1: 訂單池（SKU 單重×數量連動、長按拖曳改順序、表尾新增彈窗）
   // ========================================================================
 
-  function renderStage1(outcome) {
+  function renderOrdersSection(outcome) {
     var sorted = getSortedOrders();
     var stdKey = state.weightStandard;
     var isFull = state.tableExpanded.stage1;
@@ -402,37 +589,49 @@
       var isVol = cw.dominantDim === "volumetric";
       var isSel = o.selected !== false;
       var dimBadge = isVol ? '<span class="badge badge-amber">材積重</span>' : '<span class="badge">實重</span>';
-      var inMatrix = Boolean(BASE.distanceMatrix && BASE.distanceMatrix[o.stop]);
+      var sku = getSkuById(o.skuId);
+      var unitW = sku ? sku.unitWeightKg : (o.unitWeightKg || o.w_kg);
+      var dimStr = (sku && sku.lengthCm)
+        ? (sku.lengthCm + "×" + sku.widthCm + "×" + sku.heightCm + "cm")
+        : (o.lengthCm ? (o.lengthCm + "×" + o.widthCm + "×" + o.heightCm + "cm") : ("單件 " + (o.unitVolCbm || o.vol).toFixed(2) + " m³"));
       var itemDesc = o.item
-        ? (esc(o.item) + " × " + o.qty + " · 銷貨 $" + fmt0(o.salesAmount) + " × 32.36%")
-        : (inMatrix ? esc(o.district || "內建 7×7 矩陣站點") : '<span style="color:var(--amber-ink);font-weight:600;">自訂地圖站點</span>');
+        ? (esc(o.item) + " · 單件 " + fmt1(unitW) + " kg｜" + esc(dimStr))
+        : (esc(o.district || "自訂站點") + " · 材積 " + o.vol.toFixed(2) + " m³");
       var isMapTarget = state.mapOpen && state.mapTarget === o.id;
 
       var extraCols = isFull
-        ? "<td>" + o.vol.toFixed(1) + "</td>" +
+        ? "<td>" + o.vol.toFixed(2) + "</td>" +
           "<td>" + fmt1(cw.vol_w_kg) + "</td>" +
           '<td><input type="number" min="0" step="0.1" class="inline-input" data-order-override="leg_km_override" data-oid="' + esc(o.id) + '" value="' + (o.leg_km_override > 0 ? o.leg_km_override : "") + '" placeholder="自動" aria-label="段距覆寫" /></td>' +
-          '<td><input type="number" min="0" step="10" class="inline-input" data-order-override="ltlQuoteOverride" data-oid="' + esc(o.id) + '" value="' + (typeof o.ltlQuoteOverride === "number" ? o.ltlQuoteOverride : "") + '" placeholder="公式" aria-label="零擔實報價" /></td>'
+          '<td><input type="number" min="0" step="1" class="inline-input" data-order-override="ltlQuoteOverride" data-oid="' + esc(o.id) + '" value="' + (typeof o.ltlQuoteOverride === "number" ? o.ltlQuoteOverride : "") + '" placeholder="公式" aria-label="零擔實報價" /></td>'
         : "";
 
-      return '<tr class="' + (isSel ? "" : "is-off") + '">' +
+      var canResetGross = o.grossOverride && o.unitPrice > 0;
+
+      return '<tr class="' + (isSel ? "" : "is-off") + '" data-drag-oid="' + esc(o.id) + '">' +
         '<td class="col-center"><input type="checkbox" class="order-cb" data-toggle-order="' + esc(o.id) + '"' + (isSel ? " checked" : "") + ' aria-label="勾選訂單 ' + esc(o.id) + '" /></td>' +
-        '<td class="col-center"><div class="seq-box">' +
-        '<span class="seq-n">' + (idx + 1) + "</span>" +
-        '<button type="button" class="btn btn-icon" data-move-order="' + esc(o.id) + '" data-dir="-1"' + (idx === 0 ? " disabled" : "") + ' aria-label="往前一站">' + icon("up", 13) + "</button>" +
-        '<button type="button" class="btn btn-icon" data-move-order="' + esc(o.id) + '" data-dir="1"' + (idx === sorted.length - 1 ? " disabled" : "") + ' aria-label="往後一站">' + icon("down", 13) + "</button>" +
+        '<td class="drag-cell"><span class="drag-handle" data-drag-handle="' + esc(o.id) + '" title="按住拖曳即可調整到第 1～' + sorted.length + ' 站" aria-label="按住拖曳調整訂單 ' + esc(o.id) + ' 順序">' + icon("grip", 14) + "<span>" + (idx + 1) + "</span></span></td>" +
+        '<td class="col-left order-drag-zone" data-hold-drag="' + esc(o.id) + '" title="可長按此區拖曳改順序，或直接點文字框修改地址">' +
+        '<div class="stop-edit-wrap"><span class="order-id-pill">' + esc(o.id) + '</span>' +
+        '<input type="text" class="stop-input" list="knownStopsList" data-edit-stop="' + esc(o.id) + '" value="' + esc(o.stop) + '" aria-label="編輯訂單 ' + esc(o.id) + ' 目的地" />' +
+        '<button type="button" class="pin-row-btn' + (isMapTarget ? " is-active" : "") + '" data-pick-map-target="' + esc(o.id) + '" aria-label="開啟地圖搜尋訂單 ' + esc(o.id) + ' 地址" title="在地圖搜尋這站地址">' + icon("mapPin", 15) + "</button></div>" +
+        '<span class="cell-sub" style="padding-left:31px;">' + itemDesc + "</span></td>" +
+        '<td><div class="qty-inline-wrap"><input type="number" min="1" step="1" class="qty-inline-input" data-edit-qty="' + esc(o.id) + '" value="' + (o.qty || 1) + '" aria-label="編輯訂單 ' + esc(o.id) + ' 數量" title="更改數量即自動重算實重、材積與原毛利" /><span class="qty-unit-lbl">' + esc(o.unitLabel || "件") + "</span></div></td>" +
+        '<td><span class="cell-main">' + fmt1(cw.cw_kg) + ' kg</span><span class="cw-sub-row"><span>實重 ' + fmt0(o.w_kg) + " kg</span>" + dimBadge + "</span></td>" +
+        '<td><span class="km-inline-wrap"><input type="number" min="0.1" step="0.1" class="inline-clean-num" data-edit-field="direct_km" data-oid="' + esc(o.id) + '" value="' + o.direct_km.toFixed(1) + '" aria-label="編輯訂單 ' + esc(o.id) + ' 直送距離" /><span>km</span></span></td>' +
+        '<td><div class="gross-cell-wrap">$<input type="number" min="0" step="1" class="inline-clean-num" data-edit-field="gross" data-oid="' + esc(o.id) + '" value="' + Math.round(o.gross) + '" aria-label="編輯訂單 ' + esc(o.id) + ' 原毛利" title="預設為單件毛利 × 數量，也可手動覆寫議價毛利" />' +
+        (canResetGross ? '<button type="button" class="gross-reset-btn" data-reset-gross="' + esc(o.id) + '" title="恢復為單件毛利 × 數量">還原</button>' : "") +
         "</div></td>" +
-        '<td class="col-left"><div class="stop-edit-wrap"><span class="order-id-pill">' + esc(o.id) + '</span><input type="text" class="stop-input" list="knownStopsList" data-edit-stop="' + esc(o.id) + '" value="' + esc(o.stop) + '" aria-label="編輯訂單 ' + esc(o.id) + ' 目的地地點" title="點擊即可手動修改地點名稱" /><button type="button" class="pin-row-btn' + (isMapTarget ? " is-active" : "") + '" data-pick-map-target="' + esc(o.id) + '" aria-label="在地圖上點選訂單 ' + esc(o.id) + ' 地點" title="在地圖上改這站地點">' + icon("mapPin", 15) + '</button></div><span class="cell-sub" style="padding-left:31px;">' + itemDesc + "</span></td>" +
-        '<td><span class="cell-main">' + fmt1(cw.cw_kg) + ' kg</span><span class="cell-sub">實重 ' + fmt0(o.w_kg) + " kg · " + dimBadge + "</span></td>" +
-        '<td><input type="number" min="0.1" step="0.1" class="inline-clean-num" data-edit-field="direct_km" data-oid="' + esc(o.id) + '" value="' + o.direct_km.toFixed(1) + '" aria-label="編輯訂單 ' + esc(o.id) + ' 直送距離" title="點擊修改直送距離 (km)" /> km</td>' +
-        '<td>$<input type="number" min="0" step="10" class="inline-clean-num" data-edit-field="gross" data-oid="' + esc(o.id) + '" value="' + Math.round(o.gross) + '" aria-label="編輯訂單 ' + esc(o.id) + ' 原毛利" title="點擊修改原毛利 (元)" /></td>' +
         extraCols +
+        '<td class="col-center"><div class="row-act-btns">' +
+        '<button type="button" class="btn-row-icon" data-open-edit-order="' + esc(o.id) + '" aria-label="編輯訂單 ' + esc(o.id) + '" title="開啟視窗編輯品項與規格">' + icon("edit", 14) + "</button>" +
+        '<button type="button" class="btn-row-icon is-danger" data-delete-order="' + esc(o.id) + '" aria-label="刪除訂單 ' + esc(o.id) + '" title="刪除訂單">' + icon("trash", 14) + "</button>" +
+        "</div></td>" +
         "</tr>";
     }).join("");
 
-    var extraTh = isFull ? "<th>材積 (CBM)</th><th>材積重 (kg)</th><th>段距覆寫</th><th>零擔報價</th>" : "";
+    var extraTh = isFull ? "<th>總材積 (m³)</th><th>材積重 (kg)</th><th>段距覆寫</th><th>零擔報價</th>" : "";
 
-    // Address-Driven Map & Route Viewer Panel (Zero click-to-move, zero drag pins, zero preset chips)
     var mapPanelHtml = "";
     if (state.mapOpen) {
       var targetBtns = '<button type="button" class="map-target-btn' + (state.mapTarget === "depot" ? " is-active" : "") + '" data-set-map-target="depot">起點：' + esc(state.depot) + "</button>" +
@@ -459,7 +658,11 @@
         ? MAP.buildGoogleMapsUrl(state.depotCoords, sorted.filter(function (o) { return o.selected !== false; }))
         : "https://www.google.com/maps";
 
-      mapPanelHtml = '<section class="map-panel" aria-label="地址搜尋與路線地圖">' +
+      mapPanelHtml = '<section class="map-panel" id="mapPanelBox" aria-label="地址搜尋與路線地圖">' +
+        '<div class="map-panel-header">' +
+        '<span class="map-panel-title">' + icon("mapPin", 16) + " 地址定位與路線地圖</span>" +
+        '<button type="button" class="btn-close-map" id="closeMapPanelBtn" aria-label="收合地圖">' + icon("close", 14) + " 收合地圖</button>" +
+        "</div>" +
         '<div class="map-top-row">' +
         '<div class="map-target-bar">' + targetBtns + "</div>" +
         '<form class="map-search-form" id="mapSearchForm">' +
@@ -476,19 +679,20 @@
         "</div></div></section>";
     }
 
-    // Transparent Data Sources Accordion (100% verifiable public data trail)
     var sourcesTableHtml = '<div class="table-wrap"><table class="data-table"><thead><tr><th class="col-left">數據項目</th><th class="col-left">公開依據與數值來源</th><th class="col-left">系統套用公式</th></tr></thead><tbody>' +
       (BASE.dataSources || []).map(function (s) {
         return '<tr><td class="col-left"><span class="cell-main">' + esc(s.category) + '</span></td><td class="col-left" style="font-size:var(--text-sm);">' + esc(s.detail) + '</td><td class="col-left" style="font-size:var(--text-sm);color:var(--ink-secondary);">' + esc(s.usage) + "</td></tr>";
       }).join("") +
       "</tbody></table></div>";
 
-    return '<div class="stage-wrap">' +
+    var routeBadgeHtml = state.routeMode === "auto"
+      ? '<span class="badge badge-forest"><span class="dot"></span>系統自動最佳路線</span>'
+      : '<span class="badge badge-amber">手動拖曳／調整順序</span><button type="button" class="btn" id="restoreAutoTopBtn" style="min-height:32px;padding:4px 11px;font-size:13px;">' + icon("sparkle", 14) + " 恢復系統最佳路線</button>";
+
+    return '<section class="module-section" id="sec-orders" aria-label="訂單池"><div class="stage-wrap">' +
       '<div class="page-bar">' +
-      '<div class="page-bar-left"><h1 class="page-title">訂單池與人工併單</h1><span class="page-hint">輸入地址檢視地圖路線、調整順序與國際計費重標準</span></div>' +
+      '<div class="page-bar-left"><h1 class="page-title">訂單池與品項試算</h1><span class="page-hint">確認訂單、數量與地點後，點右上「下一步：運費比價」將自動套用最佳路線與方案</span></div>' +
       '<div class="page-bar-actions">' +
-      '<button type="button" class="btn' + (state.mapOpen ? " btn-map-active" : "") + '" id="toggleMapBtn" aria-expanded="' + (state.mapOpen ? "true" : "false") + '">' + icon("mapPin", 15) + (state.mapOpen ? " 收合地圖" : " 地圖與路線") + "</button>" +
-      // Origin-aware Menu Dropdown (Replaces duplicate import bar!)
       '<div class="menu-wrap" id="csvMenuWrap">' +
       '<button type="button" class="btn" id="csvMenuBtn" aria-expanded="' + (state.csvMenuOpen ? "true" : "false") + '">' + icon("upload", 15) + " 匯入 CSV</button>" +
       '<div class="menu-popover' + (state.csvMenuOpen ? " is-open" : "") + '" id="csvPopover" role="dialog" aria-label="CSV 匯入選單">' +
@@ -502,10 +706,8 @@
       '<button type="button" class="menu-item-btn" id="restoreBaselineBtn"><span>載入德麥 113 年真實基準 6 筆</span>' + icon("rotate", 14) + "</button>" +
       '<button type="button" class="menu-item-btn is-muted" id="testBadCsvBtn"><span>測試異常格式檢核</span>' + icon("alert", 14) + "</button>" +
       "</div></div></div>" +
-      '<button type="button" class="btn btn-primary" data-stage="2"' + (outcome.ok ? "" : " disabled") + ">運費比價 " + icon("arrowRight", 15) + "</button>" +
       "</div></div>" +
       alertHtml +
-      // Zone 1: AIMRAN Clean Stat Cards (Strictly 3 KPIs + Inline Weight Standard Sliding Tabs!)
       '<section class="stat-grid-3">' +
       '<div class="stat-card">' +
       '<div class="stat-head"><span class="stat-label">已勾選併單</span><span class="badge">' + esc(state.sourceLabel) + "</span></div>" +
@@ -521,7 +723,7 @@
       "</div>" +
       '<div class="stat-card">' +
       '<div class="stat-head"><span class="stat-label">巡迴里程</span>' +
-      '<label class="depot-inline-wrap"><span style="font-size:12px;color:var(--ink-muted);font-weight:600;">起點</span><input type="text" id="depotInput" class="depot-input" value="' + esc(state.depot) + '" aria-label="編輯出發倉庫地點" title="點擊修改出發地點" /><button type="button" class="pin-row-btn' + (state.mapOpen && state.mapTarget === "depot" ? " is-active" : "") + '" data-pick-map-target="depot" aria-label="在地圖上移動出發起點" title="在地圖上改出發起點">' + icon("mapPin", 14) + "</button></label>" +
+      '<label class="depot-inline-wrap"><span style="font-size:12px;color:var(--ink-muted);font-weight:600;">起點</span><input type="text" id="depotInput" class="depot-input" value="' + esc(state.depot) + '" aria-label="編輯出發倉庫地點" /><button type="button" class="pin-row-btn' + (state.mapOpen && state.mapTarget === "depot" ? " is-active" : "") + '" data-pick-map-target="depot" aria-label="在地圖搜尋出發起點" title="在地圖搜尋出發起點">' + icon("mapPin", 14) + "</button></label>" +
       "</div>" +
       '<div class="stat-value-row"><div class="stat-value">' + (outcome.ok ? renderAnimatedNum("s1_km", fmt1(tourKm), tourKm) : "—") + '<span class="stat-unit">km</span></div></div>' +
       '<div class="stat-foot"><span>含空車回程 ' + (outcome.ok ? fmt1(rtKm) + " km" : "—") + "</span></div>" +
@@ -529,35 +731,44 @@
       "</section>" +
       mapPanelHtml +
       datalistHtml +
-      // Zone 2: Order Table with AIMRAN Animated Written Status Switch
       '<section class="card">' +
       '<div class="card-head">' +
-      '<div><h2 class="card-title">待出貨訂單清單</h2><div class="card-sub">地點、直送距與原毛利皆可直接輸入修改；點各列圖釘可開啟地圖地址定位與路線</div></div>' +
+      '<div><h2 class="card-title">待出貨訂單清單</h2><div class="card-sub">長按站點列或拖曳左側 ⋮⋮ 可自由滑動調整順序；改數量自動連動實重、材積與原毛利</div></div>' +
+      '<div class="route-status-bar">' + routeBadgeHtml +
       '<label class="status-switch" title="切換表格顯示欄位數量">' +
       '<input type="checkbox" data-toggle-table="stage1"' + (isFull ? " checked" : "") + " />" +
-      '<span class="sw-text-stack"><span class="sw-text-off">精簡 6 欄</span><span class="sw-text-on">完整 10 欄</span></span>' +
+      '<span class="sw-text-stack"><span class="sw-text-off">精簡欄</span><span class="sw-text-on">展開細項</span></span>' +
       '<span class="sw-track"><span class="sw-thumb"></span></span>' +
-      "</label>" +
+      "</label></div>" +
       "</div>" +
-      '<div class="table-wrap"><table class="data-table"><thead><tr>' +
-      '<th class="col-center">併單</th><th class="col-center">順序</th><th class="col-left">訂單與站點（可改地點）</th><th>計費重 (CW)</th><th>直送距</th><th>原毛利</th>' +
+      '<div class="table-wrap"><table class="data-table" id="orderPoolTable"><thead><tr>' +
+      '<th class="col-center">併單</th><th class="col-center">拖曳順序</th><th class="col-left">訂單與目的地（長按可拖動）</th><th>數量</th><th>計費重 (CW)</th><th>直送距</th><th>原毛利</th>' +
       extraTh +
+      '<th class="col-center">操作</th>' +
       "</tr></thead><tbody>" + rowsHtml + "</tbody></table></div>" +
+      '<div class="table-footer-actions">' +
+      '<div class="table-footer-btns">' +
+      '<button type="button" class="btn btn-primary" id="openAddOrderBtn">' + icon("plus", 15) + " 新增訂單</button>" +
+      '<button type="button" class="btn" id="openAddSkuBtn">' + icon("box", 15) + " 新增新品項（設定單重與長寬高）</button>" +
+      "</div>" +
+      '<span class="table-footer-hint">已內建 ' + state.skus.length + " 項品項規格（含德麥 5 項標準烘焙品項），免手動填寫 CBM</span>" +
+      "</div>" +
       "</section>" +
       renderAccordion("dataSources", "真實數據來源與毛利推算依據", "德麥 113 年毛利率 32.36% × 真實批發品項 × 公開運費與碳排標準", sourcesTableHtml) +
-      "</div>";
+      "</div></section>";
   }
 
   // ========================================================================
-  // Stage 02 — 三方運費比價（3 Decision Cards + FAJR Capsule Bars + Grid Accordions）
+  // Module 2: 運費比價（預設自動最佳化＋互斥二選一派送切換 [併車自送 | 改派零擔]）
   // ========================================================================
 
-  function renderStage2(outcome) {
-    if (!outcome.ok) return renderFallback(outcome);
+  function renderFreightSection(outcome) {
+    if (!outcome.ok) return renderFallbackSection("sec-freight", outcome);
     var res = outcome.data;
     var comp = res.comparison;
     var route = res.route;
     var cfg = state.pricing;
+    var bestPlan = state.lastOptBest;
 
     var modes = [
       {
@@ -582,49 +793,43 @@
       }
     ];
 
-    // Compute Smart Route + Hybrid Split Profit-Maximization Plan
-    var opt = CALC.optimizeTripPlan({
-      orders: state.orders,
-      depot: state.depot,
-      depotCoords: state.depotCoords,
-      distanceMatrix: BASE.distanceMatrix,
-      weightStandard: state.weightStandard,
-      carbonStandard: state.carbonStandard,
-      pricing: state.pricing,
-      modeOverride: state.modeOverride,
-      ltlOrderIds: state.ltlOrderIds
-    });
+    var routeStopNames = (route.legs || []).map(function (l) { return l.to; });
+    var ltlOrdersNow = res.orders.filter(function (o) { return o.deliveryChannel === "outsource_ltl"; });
+    var selfRouteSummary = res.activeMode === "outsource_ltl"
+      ? "自營車不出車（全數交由外包逐單零擔獨立配送）"
+      : ("自營貨車巡迴路線：「" + esc(state.depot) + " → " + esc(routeStopNames.join(" → ")) + " → 返倉」（往返 " + fmt1(route.roundtrip_km) + " km）");
 
-    var optPlanLine = opt.best.ltlOrderIds.length > 0
-      ? ("建議混合分流：自送順序「" + esc(state.depot) + " → " + esc(opt.best.orderedStops.join(" → ")) + "」；偏遠單「" + esc(opt.best.ltlStops.join("、")) + "」改派外包零擔")
-      : (opt.best.mode === "outsource_ltl"
-          ? "建議全數改派「外包逐單零擔」，總利潤最高"
-          : ("建議最佳配送順序：「" + esc(state.depot) + " → " + esc(opt.best.orderedStops.join(" → ")) + " → 返倉」（往返 " + fmt1(opt.best.roundtripKm) + " km）"));
+    var splitLtlStripHtml = ltlOrdersNow.length > 0
+      ? '<div class="split-ltl-box">' +
+        '<span>' + icon("box", 15) + " 獨立外包零擔寄送（已抽離自營車路線）：</span>" +
+        ltlOrdersNow.map(function (o) {
+          return '<span class="split-ltl-chip">訂單 ' + esc(o.id + " · " + o.stop) + "（零擔 $" + fmt1(o.allocatedCost) + "）</span>";
+        }).join("") +
+        "</div>"
+      : "";
 
-    var optLossSummary = opt.current.hiddenLossCount === 0 && opt.best.hiddenLossCount === 0
-      ? "0 筆（全車正獲利）"
-      : (opt.current.hiddenLossCount + " 筆 (-$" + fmt0(opt.current.hiddenLossSum) + ") → " + opt.best.hiddenLossCount + " 筆" + (opt.best.hiddenLossCount > 0 ? (" (-$" + fmt0(opt.best.hiddenLossSum) + ")") : "（虧損全消除）"));
-
-    var optCardHtml = '<section class="opt-card" aria-label="智慧路線與分流利潤最大化建議">' +
+    var optCardHtml = '<section class="opt-card" aria-label="目前自動最佳化排程摘要">' +
       '<div class="opt-head">' +
       '<div>' +
-      '<div class="opt-title">' + icon("sparkle", 18) + (opt.isAlreadyOptimal ? "目前已達智慧利潤最大化排程" : "智慧路程與分流最佳化（利潤最大化）") + "</div>" +
-      '<div class="opt-desc">' + (opt.isAlreadyOptimal
-        ? "系統已窮舉所有配送順序與自送／零擔混合分流組合，目前排程已是總淨利最高、虧損最少的最佳解。"
-        : "系統自動比對全排列最短路徑（TSP）與「自送＋偏遠改派零擔」混合分流，找出能壓低運費、減少虧損且總淨利最高的配置。") + "</div>" +
+      '<div class="opt-title">' + icon("sparkle", 18) + (state.routeMode === "auto" ? "已自動套用系統最佳路線與運送方式" : "目前採用手動調整路線／派送配置") + "</div>" +
+      '<div class="opt-desc">' + (state.routeMode === "auto"
+        ? "系統已依訂單池內容自動算出總淨利最高、虧損最少的配送順序與各單派送方式；你可在下方隨時微調單筆為併車自送或改派零擔。"
+        : "目前依照你手動拖曳的順序或切換的派送方式計算；若想切回系統最省配置，點右側即可一鍵恢復。") + "</div>" +
       "</div>" +
       '<div style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-      (state.preOptSnapshot ? '<button type="button" class="btn" id="undoOptBtn">' + icon("rotate", 14) + " 還原原排程</button>" : "") +
-      (opt.isAlreadyOptimal
-        ? '<span class="badge badge-forest"><span class="dot"></span>全域最佳解</span>'
-        : '<button type="button" class="btn btn-forest" id="applyOptBtn">' + icon("sparkle", 15) + " 一鍵套用利潤最大化方案</button>") +
+      (state.routeMode === "auto"
+        ? '<span class="badge badge-forest"><span class="dot"></span>自動最佳化生效中</span>'
+        : '<button type="button" class="btn btn-forest" id="restoreAutoFreightBtn">' + icon("sparkle", 15) + " 恢復系統自動最佳化</button>") +
       "</div></div>" +
       '<div class="opt-metrics-3">' +
-      '<div class="opt-metric"><div class="opt-metric-k">總運費變化</div><div class="opt-metric-v">$' + fmt1(opt.current.totalCost) + " → $" + fmt1(opt.best.totalCost) + (opt.costSaved > 0.5 ? (' <span class="txt-forest">(省 $' + fmt1(opt.costSaved) + ")</span>") : "") + "</div></div>" +
-      '<div class="opt-metric"><div class="opt-metric-k">整趟總淨利</div><div class="opt-metric-v txt-forest">+$' + fmt1(opt.best.totalNet) + (opt.profitGain > 0.5 ? (" (+" + fmt1(opt.profitGain) + ")") : "") + "</div></div>" +
-      '<div class="opt-metric"><div class="opt-metric-k">隱藏虧損改善</div><div class="opt-metric-v ' + (opt.best.hiddenLossCount === 0 ? "txt-forest" : "") + '">' + esc(optLossSummary) + "</div></div>" +
+      '<div class="opt-metric"><div class="opt-metric-k">採用模式與總運費</div><div class="opt-metric-v">' + esc(res.activeModeLabel) + ' · $' + fmt1(res.totals.total_cost) + "</div></div>" +
+      '<div class="opt-metric"><div class="opt-metric-k">整趟真實總淨利</div><div class="opt-metric-v ' + (res.totals.total_net < 0 ? "txt-crimson" : "txt-forest") + '">' + sfmt1(res.totals.total_net) + " 元</div></div>" +
+      '<div class="opt-metric"><div class="opt-metric-k">隱藏虧損訂單</div><div class="opt-metric-v ' + (res.totals.hiddenLossCount === 0 ? "txt-forest" : "txt-crimson") + '">' + (res.totals.hiddenLossCount === 0 ? "0 筆（全車正獲利）" : (res.totals.hiddenLossCount + " 筆（實虧 -$" + fmt1(res.totals.hiddenLossSum) + "）")) + "</div></div>" +
       "</div>" +
-      '<div class="opt-route-line">' + optPlanLine + "</div>" +
+      '<div class="split-route-box">' +
+      '<div class="opt-route-line">' + selfRouteSummary + "</div>" +
+      splitLtlStripHtml +
+      "</div>" +
       "</section>";
 
     var cardsHtml = modes.map(function (m) {
@@ -633,7 +838,7 @@
       var diff = m.cost - comp.cheapestCost;
       var badge = isBest
         ? '<span class="badge badge-forest"><span class="dot"></span>最省推薦</span>'
-        : (isAct ? '<span class="badge badge-amber">手動選用</span>' : "");
+        : (isAct ? '<span class="badge badge-amber">目前採用</span>' : "");
       var delta = isBest
         ? (m.key === "self" && comp.savingsVsCharter > 0
             ? ("較包車省 " + (comp.savingsPctVsCharter * 100).toFixed(1) + "% · 較零擔省 " + (comp.savingsPctVsLtl * 100).toFixed(1) + "%")
@@ -648,7 +853,90 @@
         "</button>";
     }).join("");
 
-    // FAJR Capsule Bar Comparison (Clear 1-line meaning, zero repetition)
+    // Per-order Mutually Exclusive Segmented Dispatch Choice ([ 併車自送 | 改派零擔 ])
+    var bestLtlSet = {};
+    if (bestPlan && bestPlan.ltlOrderIds) {
+      bestPlan.ltlOrderIds.forEach(function (id) { bestLtlSet[id] = true; });
+    }
+    var ltlCostMap = {};
+    comp.outsource_ltl.breakdown.forEach(function (item) { ltlCostMap[item.id] = item.cost; });
+
+    // Clear Before -> After Impact Feedback Card when user toggles a single order's dispatch
+    var dc = state.lastDispatchChange;
+    var impactCardHtml = "";
+    if (dc) {
+      var isCheaper = dc.costDiff < -0.05;
+      var costTag = Math.abs(dc.costDiff) < 0.05
+        ? '<span class="delta-pill is-save">持平</span>'
+        : (isCheaper
+            ? '<span class="delta-pill is-save">省下 $' + fmt1(Math.abs(dc.costDiff)) + "</span>"
+            : '<span class="delta-pill is-extra">多花 +$' + fmt1(dc.costDiff) + "</span>");
+      var routeActionDesc = dc.toChannel === "ltl"
+        ? ("自營車不再前往「" + esc(dc.stop) + "」")
+        : ("「" + esc(dc.stop) + "」重新併入自營車巡迴");
+      var kmDesc = Math.abs(dc.kmDiff) < 0.05
+        ? ("往返維持 " + fmt1(dc.afterRoundtripKm) + " km")
+        : (dc.kmDiff < 0
+            ? ("往返 " + fmt1(dc.beforeRoundtripKm) + " → " + fmt1(dc.afterRoundtripKm) + " km（少跑 " + fmt1(Math.abs(dc.kmDiff)) + " km）")
+            : ("往返 " + fmt1(dc.beforeRoundtripKm) + " → " + fmt1(dc.afterRoundtripKm) + " km（多跑 " + fmt1(dc.kmDiff) + " km）"));
+      var orderCostDiff = dc.afterOrderCost - dc.beforeOrderCost;
+      var orderDeltaPill = Math.abs(orderCostDiff) < 0.05
+        ? ""
+        : (orderCostDiff < 0
+            ? '<span class="delta-pill is-save">-$' + fmt1(Math.abs(orderCostDiff)) + "</span>"
+            : '<span class="delta-pill is-extra">+$' + fmt1(orderCostDiff) + "</span>");
+
+      impactCardHtml = '<div class="dispatch-impact-card' + (isCheaper ? " is-better" : "") + '" id="dispatchImpactCard" role="status">' +
+        '<div class="dispatch-impact-head">' +
+        '<div class="dispatch-impact-title">' + icon("truck", 17) + " 剛剛的改動影響：訂單 " + esc(dc.oid + "（" + dc.stop + "）") + "已改為「" + (dc.toChannel === "ltl" ? "改派外包零擔" : "併車自送") + "」</div>" +
+        '<button type="button" class="btn" id="dismissImpactBtn" style="min-height:30px;padding:3px 10px;font-size:12px;">關閉摘要</button>' +
+        "</div>" +
+        '<div class="dispatch-impact-grid">' +
+        '<div class="dispatch-impact-cell"><div class="dispatch-impact-k">1. 整趟總運費變化</div><div class="dispatch-impact-v">$' + fmt1(dc.beforeTotalCost) + " → $" + fmt1(dc.afterTotalCost) + costTag + '</div><div class="dispatch-impact-sub">總淨利：' + sfmt1(dc.beforeTotalNet) + " → " + sfmt1(dc.afterTotalNet) + ' 元</div></div>' +
+        '<div class="dispatch-impact-cell"><div class="dispatch-impact-k">2. 自營貨車路線變化</div><div class="dispatch-impact-v">' + routeActionDesc + '</div><div class="dispatch-impact-sub">' + kmDesc + "</div></div>" +
+        '<div class="dispatch-impact-cell"><div class="dispatch-impact-k">3. 訂單 ' + esc(dc.oid) + ' 本身損益變化</div><div class="dispatch-impact-v">運費 $' + fmt1(dc.beforeOrderCost) + " → $" + fmt1(dc.afterOrderCost) + orderDeltaPill + '</div><div class="dispatch-impact-sub">真實淨利：' + sfmt1(dc.beforeOrderNet) + " → " + sfmt1(dc.afterOrderNet) + ' 元</div></div>' +
+        "</div></div>";
+    }
+
+    var dispatchRowsHtml = res.orders.map(function (o) {
+      var isCurrentlyLtl = o.deliveryChannel === "outsource_ltl";
+      var optSuggestsLtl = Boolean(bestLtlSet[o.id]) || (bestPlan && bestPlan.mode === "outsource_ltl");
+      var isJustChanged = dc && dc.oid === o.id;
+      var statusBadge = isCurrentlyLtl
+        ? '<span class="badge badge-amber">外包零擔直送 · 不佔自營車里程</span>'
+        : '<span class="badge badge-forest">併入自營車巡迴</span>';
+      var optNote = optSuggestsLtl !== isCurrentlyLtl
+        ? ' <span class="badge">系統原建議：' + (optSuggestsLtl ? "零擔" : "併車自送") + "</span>"
+        : "";
+      var standLtl = ltlCostMap[o.id] || 0;
+      var inlineDelta = "";
+      if (isJustChanged) {
+        var od = dc.afterOrderCost - dc.beforeOrderCost;
+        if (Math.abs(od) >= 0.05) {
+          inlineDelta = od < 0
+            ? '<span class="delta-pill is-save">-$' + fmt1(Math.abs(od)) + "</span>"
+            : '<span class="delta-pill is-extra">+$' + fmt1(od) + "</span>";
+        }
+      }
+
+      return '<tr class="' + (o.isLoss ? "is-loss" : "") + (isJustChanged ? " dispatch-row-flash" : "") + '">' +
+        '<td class="col-left"><span class="cell-main">訂單 ' + esc(o.id + " · " + o.stop) + '</span><span class="cell-sub">' + statusBadge + optNote + "</span></td>" +
+        "<td>" + fmt1(o.cw_kg) + " kg</td>" +
+        "<td>" + fmt1(o.direct_km) + " km</td>" +
+        "<td>$" + fmt1(standLtl) + "</td>" +
+        "<td><strong>$" + fmt1(o.allocatedCost) + "</strong>" + inlineDelta + "</td>" +
+        '<td class="col-center"><div class="seg-choice" role="group" aria-label="訂單 ' + esc(o.id) + ' 派送方式">' +
+        '<button type="button" class="seg-choice-btn is-self' + (!isCurrentlyLtl ? " is-active" : "") + '" data-set-dispatch="' + esc(o.id) + '" data-channel="self" aria-pressed="' + (!isCurrentlyLtl ? "true" : "false") + '">併車自送</button>' +
+        '<button type="button" class="seg-choice-btn is-ltl' + (isCurrentlyLtl ? " is-active" : "") + '" data-set-dispatch="' + esc(o.id) + '" data-channel="ltl" aria-pressed="' + (isCurrentlyLtl ? "true" : "false") + '">改派零擔</button>' +
+        "</div></td>" +
+        "</tr>";
+    }).join("");
+
+    var dispatchDetailHtml = impactCardHtml +
+      '<p style="font-size:var(--text-sm);color:var(--ink-secondary);margin:0 0 12px 0;">系統已依利潤最大化預設每筆最划算的派送方式；點選任一筆「併車自送 / 改派零擔」上方立即顯示整趟運費、自營車路線里程與單筆損益的前後變化。</p>' +
+      '<div class="table-wrap"><table class="data-table"><thead><tr><th class="col-left">訂單與目前配送狀態</th><th>計費重</th><th>直送距</th><th>單筆零擔估價</th><th>目前分攤運費</th><th class="col-center">派送方式（二選一）</th></tr></thead><tbody>' +
+      dispatchRowsHtml + "</tbody></table></div>";
+
     var maxCost = modes.reduce(function (mx, m) { return Math.max(mx, m.cost); }, 1000);
     var capsuleHtml = modes.map(function (m) {
       var pct = Math.max(8, (m.cost / maxCost) * 100);
@@ -662,7 +950,6 @@
         "</div>";
     }).join("");
 
-    // Route strip inside Accordion 1
     var routeHtml = '<div class="route-strip"><div class="route-stop is-depot">' + esc(route.depot) + "<small>出發</small></div>";
     route.legs.forEach(function (l) {
       routeHtml += '<div class="route-leg-arrow"><span>' + l.leg_km.toFixed(1) + ' km</span><span class="route-leg-line"></span></div>';
@@ -671,7 +958,6 @@
     routeHtml += '<div class="route-leg-arrow"><span>回 ' + route.return_km.toFixed(1) + ' km</span><span class="route-leg-line"></span></div>';
     routeHtml += '<div class="route-stop is-depot">' + esc(route.depot) + "<small>空車返倉</small></div></div>";
 
-    // Pricing editor inside Accordion 2
     var pricingHtml = '<div class="pricing-grid">' +
       '<div class="pricing-box"><h4>自己送貨（含回程）</h4>' +
       '<div class="field"><label for="pSelfFix">出車固定費 (元)</label><input id="pSelfFix" type="number" min="0" step="100" data-pricing="self.dispatchFixedFee" value="' + cfg.self.dispatchFixedFee + '" /></div>' +
@@ -684,38 +970,33 @@
       '<div class="field"><label for="pLtlKg">超重單價 (元/kg)</label><input id="pLtlKg" type="number" min="0" step="0.5" data-pricing="outsource_ltl.perKg" value="' + cfg.outsource_ltl.perKg + '" /></div></div>' +
       '</div><div style="margin-top:12px;display:flex;justify-content:flex-end;"><button type="button" class="btn" id="resetPricingBtn">' + icon("rotate", 14) + " 恢復行情預設</button></div>";
 
-    return '<div class="stage-wrap">' +
+    return '<section class="module-section" id="sec-freight" aria-label="運費比價"><div class="stage-wrap">' +
       '<div class="page-bar">' +
-      '<div class="page-bar-left"><h1 class="page-title">三方運費比價</h1><span class="page-hint">點擊卡片即可切換採用方案並即時連動後續拆帳</span></div>' +
-      '<div class="page-bar-actions">' +
-      (state.modeOverride ? '<button type="button" class="btn" id="resetAutoBtn">' + icon("rotate", 14) + " 恢復自動最省</button>" : "") +
-      '<button type="button" class="btn" data-stage="1">' + icon("arrowLeft", 15) + " 訂單池</button>" +
-      '<button type="button" class="btn btn-primary" data-stage="3">拆帳與碳排 ' + icon("arrowRight", 15) + "</button>" +
-      "</div></div>" +
-      '<section class="mode-grid-3" role="group" aria-label="三種出貨方案">' + cardsHtml + "</section>" +
+      '<div class="page-bar-left"><h2 class="page-title">三方運費比價與最佳排程</h2><span class="page-hint">預設自動套用最划算方案；你也可點擊上方卡片或下方各單按鈕自由切換</span></div>' +
+      "</div>" +
       optCardHtml +
+      '<section class="mode-grid-3" role="group" aria-label="三種出貨方案">' + cardsHtml + "</section>" +
       '<section class="card">' +
-      '<div class="card-head" style="margin-bottom:12px;"><div><h2 class="card-title">三方案總運費差距圖</h2><div class="card-sub">代表同一批 ' + res.totals.orderCount + " 筆訂單的總花費倍數：<strong>條柱越短越省錢</strong>，深綠為目前採用方案</div></div></div>" +
+      '<div class="card-head" style="margin-bottom:12px;"><div><h3 class="card-title">三方案總運費差距圖</h3><div class="card-sub">代表同一批 ' + res.totals.orderCount + " 筆訂單的總花費倍數：<strong>條柱越短越省錢</strong>，深綠為目前採用方案</div></div></div>" +
       '<div class="capsule-list">' + capsuleHtml + "</div>" +
       "</section>" +
+      renderAccordion("hybridDetail", "各單派送方式（預設採最佳化結果，可自由切換自送／零擔）", "目前 " + res.orders.filter(function (o) { return o.deliveryChannel === "outsource_ltl"; }).length + " 筆改派零擔", dispatchDetailHtml) +
       renderAccordion("routeDetail", "巡迴路線與各段里程", "順向 " + fmt1(route.tour_km) + " km · 含回程 " + fmt1(route.roundtrip_km) + " km", routeHtml) +
       renderAccordion("pricingEditor", "自訂企業合約費率與車行報價", "預設台灣市場行情，修改立即重算", pricingHtml) +
-      "</div>";
+      "</div></section>";
   }
 
   // ========================================================================
-  // Stage 03 — 逐段卸貨動態拆帳與碳排（FAJR Donut + Sliding-Tab Zero-Overlap Chart）
+  // Module 3: 逐段動態拆帳與碳排
   // ========================================================================
 
-  function renderStage3(outcome) {
-    if (!outcome.ok) return renderFallback(outcome);
+  function renderCarbonSection(outcome) {
+    if (!outcome.ok) return renderFallbackSection("sec-carbon", outcome);
     var res = outcome.data;
     var tot = res.totals;
     var isFull = state.tableExpanded.stage3;
     var isLtl = res.activeMode === "outsource_ltl";
-    var activeTab = state.stage3ChartTab;
 
-    // Inline Carbon Standard sliding tabs inside KPI Card 2
     var carbonTabs = [
       { k: "defra_2024", lbl: "DEFRA" },
       { k: "glec_v3", lbl: "GLEC" }
@@ -723,74 +1004,34 @@
       return '<button type="button" class="t-tab' + (state.carbonStandard === c.k ? " is-active" : "") + '" data-carbon-std="' + c.k + '" aria-pressed="' + (state.carbonStandard === c.k ? "true" : "false") + '">' + c.lbl + "</button>";
     }).join("");
 
-    // Right chart panel: Sliding Tabs (Unloading Weight Drop <-> Margin vs Cost)
-    var chartTabs = [
-      { k: "unloading", lbl: isLtl ? "各單零擔運費" : "逐段卸貨重量" },
-      { k: "margin", lbl: "毛利 vs 運費" }
-    ].map(function (t) {
-      return '<button type="button" class="t-tab' + (activeTab === t.k ? " is-active" : "") + '" data-chart-tab="' + t.k + '" aria-pressed="' + (activeTab === t.k ? "true" : "false") + '">' + t.lbl + "</button>";
-    }).join("");
+    // Right chart panel: Always show per-order Gross Margin vs Allocated Freight (100% consistent with Pie Chart & Order Ledger!)
+    var maxMoney = res.orders.reduce(function (m, o) { return Math.max(m, o.gross, o.allocatedCost); }, 500);
+    var rightChartBody = '<div class="chart-caption-line"><strong>圖表說明：</strong>每筆訂單的原始毛利（灰條）與實際分攤總運費（綠／紅條）直接對照；數值與左側圓餅圖、下方明細表完全一致（點擊列查憑證）。</div>' +
+      '<div class="track-rows">' +
+      res.orders.map(function (o) {
+        var gp = Math.max(4, (o.gross / maxMoney) * 82);
+        var cp = Math.max(4, (o.allocatedCost / maxMoney) * 82);
+        return '<div class="margin-row' + (o.isLoss ? " is-loss" : "") + '" data-jump-order="' + esc(o.id) + '">' +
+          '<div class="leg-label">訂單 ' + esc(o.id + " · " + o.stop.replace("車站", "")) + "<small>計費重 " + fmt0(o.cw_kg) + " kg</small></div>" +
+          '<div class="dual-bars">' +
+          '<div class="dual-bar-line"><div class="dual-bar-fill is-gross" style="width:' + gp.toFixed(1) + '%"></div><span class="dual-bar-val">原毛利 $' + fmt0(o.gross) + "</span></div>" +
+          '<div class="dual-bar-line"><div class="dual-bar-fill ' + (o.isLoss ? "is-loss" : "is-ok") + '" style="width:' + cp.toFixed(1) + '%"></div><span class="dual-bar-val">分攤運費 $' + fmt1(o.allocatedCost) + "</span></div>" +
+          "</div>" +
+          '<div class="margin-net ' + (o.isLoss ? "txt-crimson" : "txt-forest") + '">' + sfmt1(o.netProfit) + " ›</div>" +
+          "</div>";
+      }).join("") +
+      '</div><div class="chart-legend-inline">' +
+      '<span class="legend-chip"><i class="donut-swatch" style="background:var(--oat)"></i>原始毛利</span>' +
+      '<span class="legend-chip"><i class="donut-swatch" style="background:var(--forest)"></i>分攤運費（正淨利）</span>' +
+      '<span class="legend-chip"><i class="donut-swatch" style="background:var(--crimson)"></i>分攤運費（虧損）</span>' +
+      "</div>";
 
-    var rightChartBody = "";
-    if (activeTab === "unloading") {
-      if (isLtl) {
-        var maxLtl = res.orders.reduce(function (m, o) { return Math.max(m, o.allocatedCost); }, 100);
-        rightChartBody = '<div class="chart-caption-line"><strong>圖表說明：</strong>外包零擔不併車，各單依自身計費重與直送距獨立計費；酒紅表示運費超過毛利。</div>' +
-          '<div class="track-rows">' +
-          res.orders.map(function (o) {
-            var pct = Math.max(6, (o.allocatedCost / maxLtl) * 100);
-            return '<div class="leg-row">' +
-              '<div class="leg-label">訂單 ' + esc(o.id + " · " + o.stop) + "<small>直送 " + o.direct_km.toFixed(1) + " km</small></div>" +
-              '<div class="leg-bar-area"><div class="leg-track"><div class="capsule-fill ' + (o.isLoss ? "is-crimson" : "is-amber") + '" style="width:' + pct.toFixed(1) + '%"></div></div></div>' +
-              '<div class="leg-cost-pill">$' + fmt0(o.allocatedCost) + "<small>" + (o.isLoss ? "轉虧損" : "正毛利") + "</small></div>" +
-              "</div>";
-          }).join("") + "</div>";
-      } else {
-        var maxCw = res.routeLegs[0] ? res.routeLegs[0].onboard_cw_kg : 1000;
-        rightChartBody = '<div class="chart-caption-line"><strong>圖表說明：</strong>用來證明「隨卸貨動態調整重量」——每卸一站，黑色進度條（車上剩餘計費重）即遞減，右側暖橘塊為該段里程應分攤運費。</div>' +
-          '<div class="track-rows">' +
-          res.routeLegs.map(function (l) {
-            var pct = Math.max(8, (l.onboard_cw_kg / maxCw) * 100);
-            return '<div class="leg-row">' +
-              '<div class="leg-label">段 ' + l.legIndex + " · " + esc(l.to.replace("車站", "")) + "<small>卸 " + esc(l.unloadOrderIds.join("+")) + " · " + l.leg_km.toFixed(1) + " km</small></div>" +
-              '<div class="leg-bar-area">' +
-              '<div class="leg-bar-meta"><span>在車 ' + l.onboardOrderIds.length + " 筆</span><span>" + fmt1(l.onboard_cw_kg) + " kg</span></div>" +
-              '<div class="leg-track"><div class="leg-fill-weight" style="width:' + pct.toFixed(1) + '%"></div></div>' +
-              "</div>" +
-              '<div class="leg-cost-pill">$' + fmt0(l.legCost) + "<small>段費占比 " + (l.legCostShare * 100).toFixed(0) + "%</small></div>" +
-              "</div>";
-          }).join("") + "</div>";
-      }
-    } else {
-      var maxMoney = res.orders.reduce(function (m, o) { return Math.max(m, o.gross, o.allocatedCost); }, 500);
-      rightChartBody = '<div class="chart-caption-line"><strong>圖表說明：</strong>檢查每單毛利夠不夠付運費——上條為原始毛利、下條為分攤運費；運費超過毛利轉酒紅虧損（點擊列查憑證）。</div>' +
-        '<div class="track-rows">' +
-        res.orders.map(function (o) {
-          var gp = Math.max(4, (o.gross / maxMoney) * 82);
-          var cp = Math.max(4, (o.allocatedCost / maxMoney) * 82);
-          return '<div class="margin-row' + (o.isLoss ? " is-loss" : "") + '" data-jump-order="' + esc(o.id) + '">' +
-            '<div class="leg-label">訂單 ' + esc(o.id + " · " + o.stop.replace("車站", "")) + "<small>計費重 " + fmt0(o.cw_kg) + " kg</small></div>" +
-            '<div class="dual-bars">' +
-            '<div class="dual-bar-line"><div class="dual-bar-fill is-gross" style="width:' + gp.toFixed(1) + '%"></div><span class="dual-bar-val">毛利 $' + fmt0(o.gross) + "</span></div>" +
-            '<div class="dual-bar-line"><div class="dual-bar-fill ' + (o.isLoss ? "is-loss" : "is-ok") + '" style="width:' + cp.toFixed(1) + '%"></div><span class="dual-bar-val">運費 $' + fmt1(o.allocatedCost) + "</span></div>" +
-            "</div>" +
-            '<div class="margin-net ' + (o.isLoss ? "txt-crimson" : "txt-forest") + '">' + sfmt1(o.netProfit) + " ›</div>" +
-            "</div>";
-        }).join("") +
-        '</div><div class="chart-legend-inline">' +
-        '<span class="legend-chip"><i class="donut-swatch" style="background:var(--oat)"></i>原始毛利</span>' +
-        '<span class="legend-chip"><i class="donut-swatch" style="background:var(--forest)"></i>分攤運費（獲利）</span>' +
-        '<span class="legend-chip"><i class="donut-swatch" style="background:var(--crimson)"></i>分攤運費（虧損）</span>' +
-        "</div>";
-    }
-
-    // Scalable order table rows
     var rowsHtml = res.orders.map(function (o) {
       var netHtml = o.isLoss
         ? '<span class="badge badge-crimson"><span class="dot"></span>' + sfmt1(o.netProfit) + " 虧損</span>"
         : '<span class="txt-forest">' + sfmt1(o.netProfit) + "</span>";
       var extraCols = isFull
-        ? "<td>" + fmt0(o.w_kg) + "</td><td>" + o.vol.toFixed(1) + "</td><td>" + o.cum_km.toFixed(1) + "</td><td>$" + fmt0(o.gross) + "</td><td>" + (o.costShare * 100).toFixed(1) + "%</td>"
+        ? "<td>" + fmt0(o.w_kg) + "</td><td>" + o.vol.toFixed(2) + "</td><td>" + o.cum_km.toFixed(1) + "</td><td>$" + fmt0(o.gross) + "</td><td>" + (o.costShare * 100).toFixed(1) + "%</td>"
         : "";
       var chTag = o.deliveryChannel === "outsource_ltl" && res.activeMode === "hybrid"
         ? ' <span class="badge badge-amber">零擔分流</span>'
@@ -806,26 +1047,24 @@
     }).join("");
 
     var extraTh = isFull ? "<th>實重 (kg)</th><th>材積</th><th>累計距</th><th>原毛利</th><th>占比</th>" : "";
-    var extraFoot = isFull ? "<td>" + fmt0(tot.total_w_kg) + "</td><td>" + tot.total_vol_cbm.toFixed(1) + "</td><td>" + fmt1(tot.tour_km) + "</td><td>$" + fmt0(tot.total_gross) + "</td><td>100%</td>" : "";
+    var extraFoot = isFull ? "<td>" + fmt0(tot.total_w_kg) + "</td><td>" + tot.total_vol_cbm.toFixed(2) + "</td><td>" + fmt1(tot.tour_km) + "</td><td>$" + fmt0(tot.total_gross) + "</td><td>100%</td>" : "";
 
-    // Leg breakdown accordion content
-    var legDetailHtml = '<div class="formula-bar code-id">運費：C_leg(j) = C_total × (d_j / D_tour) ， C_i = Σ [ C_leg(j) × CW_i / Σ(CW_onboard) ]<br/>碳排：E_i = (W_i / 1000) × D_cum,i × EF（物理實重逐段核算）</div>' +
+    var legDetailHtml = '<div class="leg-explain-callout"><strong>名詞提醒（「路段總運費」≠「單筆訂單運費」）：</strong>每一段路的「整車段費」是由當時<strong>所有還在車上的訂單</strong>按計費重共同平攤。卸貨下車後就不必再分攤後續路段；因此各筆訂單的最終運費 ＝ 它隨車經過每一段分攤金額的加總。</div>' +
+      '<div class="formula-bar code-id">運費：C_leg(j) = C_total × (d_j / D_tour) ， C_i = Σ [ C_leg(j) × CW_i / Σ(CW_onboard) ]<br/>碳排：E_i = (W_i / 1000) × D_cum,i × EF（物理實重逐段核算）</div>' +
       (isLtl
         ? '<p style="font-size:var(--text-sm);color:var(--ink-secondary);">目前為外包零擔模式，各單獨立計費與獨立核算碳排。</p>'
-        : '<div class="table-wrap"><table class="data-table"><thead><tr><th class="col-center">段</th><th class="col-left">起訖站點</th><th>段距</th><th class="col-left">在車訂單</th><th>在車實重(t)</th><th>在車計費重</th><th>段延噸公里</th><th>段運費</th><th>段碳排</th></tr></thead><tbody>' +
+        : '<div class="table-wrap"><table class="data-table"><thead><tr><th class="col-center">段</th><th class="col-left">起訖站點</th><th>段距</th><th class="col-left">該段在車共同分攤訂單</th><th>在車實重(t)</th><th>在車計費重</th><th>段延噸公里</th><th>整車共攤段費</th><th>段碳排</th></tr></thead><tbody>' +
           res.routeLegs.map(function (l) {
             return "<tr><td class='col-center'>" + l.legIndex + "</td><td class='col-left'>" + esc(l.from + " → " + l.to) + "</td><td>" + l.leg_km.toFixed(1) + "</td><td class='col-left'>" + esc(l.onboardOrderIds.join(", ")) + "</td><td>" + l.onboard_w_ton.toFixed(3) + "</td><td>" + fmt1(l.onboard_cw_kg) + "</td><td>" + l.legTkm.toFixed(3) + "</td><td>$" + fmt1(l.legCost) + "</td><td>" + l.legCo2e.toFixed(4) + "</td></tr>";
           }).join("") + "</tbody></table></div>");
 
-    return '<div class="stage-wrap">' +
+    return '<section class="module-section" id="sec-carbon" aria-label="拆帳與碳排"><div class="stage-wrap">' +
       '<div class="page-bar">' +
-      '<div class="page-bar-left"><h1 class="page-title">逐段動態拆帳與碳排</h1><span class="page-hint">' + esc(res.activeModeLabel) + " · 總和誤差 0.00</span></div>" +
+      '<div class="page-bar-left"><h2 class="page-title">逐段動態拆帳與碳排</h2><span class="page-hint">' + esc(res.activeModeLabel) + " · 總和誤差 0.00</span></div>" +
       '<div class="page-bar-actions glide-bar" data-glide-bar>' +
       '<span class="glide-tt" aria-hidden="true"></span>' +
       '<button type="button" class="btn" id="exportAllocBtn" aria-label="匯出拆帳與碳排明細 CSV">' + icon("download", 15) + " 匯出 CSV</button>" +
-      '<button type="button" class="btn btn-primary" data-stage="4" aria-label="檢視單筆毛利與 ISO 14083 憑證">毛利與憑證 ' + icon("arrowRight", 15) + "</button>" +
       "</div></div>" +
-      // Zone 1: Rule-of-Three Clean Stat Cards (with inline DEFRA/GLEC sliding toggle!)
       '<section class="stat-grid-3">' +
       '<div class="stat-card">' +
       '<div class="stat-head"><span class="stat-label">總分攤運費</span><span class="badge">' + esc(res.weightStandard.label.split(" ")[0]) + "</span></div>" +
@@ -845,34 +1084,30 @@
       '<div class="stat-foot"><span>' + (tot.hiddenLossCount ? ("合計實虧 -$" + fmt1(tot.hiddenLossSum)) : "總淨利 +$" + fmt1(tot.total_net)) + "</span></div>" +
       "</div>" +
       "</section>" +
-      // Zone 2: FAJR Donut (Left) + Sliding-Tab Zero-Overlap Chart (Right)
       '<section class="analytics-split">' +
       buildFajrDonutCard(res) +
       '<div class="card">' +
-      '<div class="card-head"><div><h2 class="card-title">' + (activeTab === "unloading" ? (isLtl ? "各單零擔運費" : "逐段卸貨動態載重與段費") : "各單原始毛利 vs. 分攤運費") + "</h2></div>" +
-      '<div class="t-tabs" data-sliding-tabs="s3Chart"><span class="t-tabs-pill"></span>' + chartTabs + "</div>" +
-      "</div>" +
+      '<div class="card-head"><div><h3 class="card-title">各單原始毛利 vs. 分攤運費</h3></div></div>' +
       rightChartBody +
       "</div></section>" +
-      // Zone 3: Scalable Order Table + Collapsible Formula/Leg Breakdown
       '<section class="card">' +
-      '<div class="card-head"><div><h2 class="card-title">訂單拆帳明細</h2><div class="card-sub">點擊任一列開啟單筆毛利回寫與憑證</div></div>' +
+      '<div class="card-head"><div><h3 class="card-title">訂單拆帳明細</h3><div class="card-sub">點擊任一列即可跳轉檢視該筆毛利回寫與 ISO 14083 憑證</div></div>' +
       '<label class="status-switch"><input type="checkbox" data-toggle-table="stage3"' + (isFull ? " checked" : "") + ' /><span class="sw-text-stack"><span class="sw-text-off">精簡 5 欄</span><span class="sw-text-on">完整 10 欄</span></span><span class="sw-track"><span class="sw-thumb"></span></span></label>' +
       "</div>" +
       '<div class="table-wrap"><table class="data-table"><thead><tr><th class="col-left">訂單與站點</th><th>計費重 (kg)</th><th>分攤運費</th><th>碳排 (kg)</th><th>真實淨利</th>' + extraTh + "</tr></thead><tbody>" +
       rowsHtml +
       '</tbody><tfoot><tr><td class="col-left">合計（' + tot.orderCount + " 筆）</td><td>" + fmt1(tot.total_cw_kg) + "</td><td>$" + fmt1(tot.total_cost) + "</td><td>" + fmt3(tot.total_co2e) + '</td><td class="' + (tot.total_net < 0 ? "txt-crimson" : "txt-forest") + '">' + sfmt1(tot.total_net) + "</td>" + extraFoot + "</tr></tfoot></table></div>" +
       "</section>" +
-      renderAccordion("legBreakdown", "核心計算公式與各路段卸貨明細", "查看每段在車重量與段費驗證", legDetailHtml) +
-      "</div>";
+      renderAccordion("legBreakdown", "核心計算公式與各路段整車共攤卸貨明細", "查看每段在車載重遞減與整車共攤過程", legDetailHtml) +
+      "</div></section>";
   }
 
   // ========================================================================
-  // Stage 04 — 毛利回寫與 ISO 14083:2023 憑證（No Wrapping + Un-nested Cert）
+  // Module 4: 毛利回寫與 ISO 14083 憑證
   // ========================================================================
 
-  function renderStage4(outcome) {
-    if (!outcome.ok) return renderFallback(outcome);
+  function renderProfitSection(outcome) {
+    if (!outcome.ok) return renderFallbackSection("sec-profit", outcome);
     var res = outcome.data;
     var tot = res.totals;
     var sel = res.orders.find(function (o) { return o.id === state.selectedOrderId; }) || res.orders[res.orders.length - 1];
@@ -880,7 +1115,6 @@
     var fillPct = Math.min(100, Math.max(4, ratioPct));
     var certCode = "GERP-" + BASE.stockCode + "-2026-ORDER-" + sel.id;
 
-    // Clean Single-Line Non-Wrapping Order Tabs
     var chipsHtml = res.orders.map(function (o) {
       var isAct = o.id === sel.id;
       return '<button type="button" class="order-chip' + (isAct ? " is-active" : "") + (o.isLoss ? " is-loss" : "") + '" data-pick-order="' + esc(o.id) + '" aria-pressed="' + (isAct ? "true" : "false") + '">' +
@@ -903,9 +1137,9 @@
       }).join("") +
       '</tbody><tfoot><tr><td class="col-left">合計</td><td>$' + fmt0(tot.total_gross) + "</td><td>-$" + fmt1(tot.total_cost) + '</td><td class="' + (tot.total_net < 0 ? "txt-crimson" : "txt-forest") + '">' + sfmt1(tot.total_net) + "</td><td>" + fmt3(tot.total_co2e) + "</td><td>誤差 0.00</td></tr></tfoot></table></div>";
 
-    return '<div class="stage-wrap">' +
+    return '<section class="module-section" id="sec-profit" aria-label="毛利與憑證"><div class="stage-wrap">' +
       '<div class="page-bar">' +
-      '<div class="page-bar-left"><h1 class="page-title">毛利回寫與 ISO 14083 憑證</h1><span class="page-hint">切換訂單檢視真實損益與可列印碳排憑證</span></div>' +
+      '<div class="page-bar-left"><h2 class="page-title">毛利回寫與 ISO 14083 憑證</h2><span class="page-hint">切換訂單檢視真實損益與可列印碳排憑證</span></div>' +
       '<div class="page-bar-actions glide-bar" data-glide-bar>' +
       '<span class="glide-tt" aria-hidden="true"></span>' +
       '<button type="button" class="btn" id="exportWbBtn" aria-label="匯出全車 ERP 回寫與憑證明細">' + icon("download", 15) + " 匯出 CSV</button>" +
@@ -913,16 +1147,14 @@
       "</div></div>" +
       '<div class="order-tabs-bar" role="group" aria-label="選擇訂單">' + chipsHtml + "</div>" +
       '<section class="stage4-split">' +
-      // Left: Profit Write-Back Card
       '<div class="card no-print">' +
-      '<div class="card-head"><div><h2 class="card-title">訂單 ' + esc(sel.id + " · " + sel.stop) + ' 毛利回寫</h2><div class="card-sub">實重 ' + fmt0(sel.w_kg) + " kg · 材積 " + sel.vol.toFixed(1) + " CBM · 隨車 " + sel.cum_km.toFixed(1) + ' km</div></div>' +
+      '<div class="card-head"><div><h3 class="card-title">訂單 ' + esc(sel.id + " · " + sel.stop) + ' 毛利回寫</h3><div class="card-sub">' + (sel.deliveryChannel === "outsource_ltl" ? "獨立外包零擔直送" : "自營併車巡迴") + " · 實重 " + fmt0(sel.w_kg) + " kg · 材積 " + sel.vol.toFixed(2) + " CBM · 載運 " + sel.cum_km.toFixed(1) + ' km</div></div>' +
       '<span class="badge ' + (sel.isLoss ? "badge-crimson" : "badge-forest") + '"><span class="dot"></span>' + (sel.isLoss ? "隱藏虧損" : "正向獲利") + "</span></div>" +
       '<div class="eq-strip">' +
       '<div class="eq-cell"><div class="eq-cell-k">ERP 原始毛利</div><div class="eq-cell-v">+$' + fmt0(sel.gross) + "</div></div>" +
       '<div class="eq-cell"><div class="eq-cell-k">分攤運費（' + (sel.costShare * 100).toFixed(1) + '%）</div><div class="eq-cell-v">-$' + fmt1(sel.allocatedCost) + "</div></div>" +
       '<div class="eq-cell ' + (sel.isLoss ? "is-loss" : "is-gain") + '"><div class="eq-cell-k">回寫真實淨利</div><div class="eq-cell-v ' + (sel.isLoss ? "txt-crimson" : "txt-forest") + '">' + renderAnimatedNum("s4_net", sfmt1(sel.netProfit), sel.netProfit) + "</div></div>" +
       "</div>" +
-      // FAJR Capsule Meter with explicit chart meaning
       '<div>' +
       '<div style="display:flex;justify-content:space-between;align-items:baseline;font-size:var(--text-sm);margin-bottom:8px;">' +
       '<span><strong>運費占原毛利比例</strong>（超過 100% 即轉虧損）</span>' +
@@ -932,7 +1164,6 @@
       "</div>" +
       '<div class="advice-note' + (sel.isLoss ? " is-loss" : "") + '">' + esc(advice) + "</div>" +
       "</div>" +
-      // Right: Direct Un-nested Archival ISO 14083 Certificate Card
       '<article class="cert-card">' +
       '<div class="cert-top">' +
       '<div><div class="cert-title">訂單級運輸溫室氣體排放憑證</div><div class="cert-sub">ISO 14083:2023 Well-to-Wheel Transport Chain GHG Certificate</div></div>' +
@@ -952,18 +1183,127 @@
       "</article>" +
       "</section>" +
       renderAccordion("batchAudit", "全車 " + tot.orderCount + " 筆毛利回寫與憑證總核對表", "總淨利 " + sfmt1(tot.total_net) + " 元 · 點擊列切換訂單", auditTableHtml, "no-print") +
-      "</div>";
+      "</div></section>";
   }
 
-  function renderFallback(outcome) {
-    return '<div class="stage-wrap"><div class="alert-bar" role="alert"><span>' + esc(outcome.message) + '</span><button type="button" class="btn btn-primary" data-stage="1">返回訂單池</button></div></div>';
+  function renderFallbackSection(secId, outcome) {
+    return '<section class="module-section" id="' + secId + '"><div class="stage-wrap"><div class="alert-bar" role="alert"><span>' + esc(outcome.message) + '</span><button type="button" class="btn btn-primary" data-go-step="1">返回訂單池</button></div></div></section>';
   }
 
   // ========================================================================
-  // Interactive Micro-Engine Initializers (AIMRAN + Transitions.dev)
+  // Warm V1 Centered Modal Dialogs (Add/Edit Order & Add New SKU)
   // ========================================================================
 
-  // 1. AIMRAN Cursor-Following Pill Navbar + Active Underline
+  function renderModal() {
+    if (!state.modal) return "";
+
+    if (state.modal.type === "addOrder") {
+      var d = state.modal.draft;
+      var sku = getSkuById(d.skuId) || state.skus[0];
+      var m = computeSkuOrderMetrics(sku, d.qty);
+      var cw = CALC.computeChargeableWeight(m.w_kg, m.vol, state.weightStandard);
+      var isEdit = Boolean(state.modal.editOrderId);
+      var effectiveGross = d.customGross !== "" && Number.isFinite(parseFloat(d.customGross))
+        ? Math.max(0, Math.round(parseFloat(d.customGross)))
+        : m.gross;
+
+      var skuOptions = state.skus.map(function (s) {
+        var dim = s.lengthCm + "×" + s.widthCm + "×" + s.heightCm + "cm";
+        return '<option value="' + esc(s.id) + '"' + (s.id === sku.id ? " selected" : "") + ">" +
+          esc(s.name + "（單重 " + s.unitWeightKg + "kg｜" + dim + "｜$" + fmt0(s.unitPrice) + "）") + "</option>";
+      }).join("");
+
+      return '<div class="modal-backdrop" id="modalBackdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">' +
+        '<div class="modal-card">' +
+        '<div class="modal-head">' +
+        '<div><h3 class="modal-title" id="modalTitle">' + (isEdit ? ("編輯訂單 " + esc(state.modal.editOrderId)) : "新增出貨訂單") + '</h3><div class="modal-sub">選擇品項與數量，系統即自動以「單件基礎重量／長寬高 × 數量」計算實重、材積與原毛利</div></div>' +
+        '<button type="button" class="btn-row-icon" id="closeModalBtn" aria-label="關閉視窗">' + icon("close", 16) + "</button>" +
+        "</div>" +
+        '<form class="modal-body" id="orderModalForm">' +
+        '<div class="modal-field">' +
+        '<label for="mOrderStop">目的地地址／站點</label>' +
+        '<div class="modal-inline-row">' +
+        '<input type="text" id="mOrderStop" class="modal-input" list="knownStopsList" value="' + esc(d.stop) + '" placeholder="輸入台灣地址或站名（例：新北市新莊區中正路）" required />' +
+        '<button type="button" class="btn" id="mGeocodeBtn" style="white-space:nowrap;">' + icon("search", 14) + " 定位算距</button>" +
+        "</div></div>" +
+        '<div class="modal-field">' +
+        '<label for="mOrderSku"><span>出貨品項（內建 SKU 主檔）</span><button type="button" class="btn" id="mSwitchToSkuBtn" style="min-height:28px;padding:3px 10px;font-size:12px;">' + icon("plus", 13) + ' 建立新品項</button></label>' +
+        '<select id="mOrderSku" class="modal-select">' + skuOptions + "</select>" +
+        "</div>" +
+        '<div class="modal-grid-3">' +
+        '<div class="modal-field"><label for="mOrderQty">數量 (' + esc(sku.unitLabel) + ')</label><input type="number" id="mOrderQty" class="modal-input" min="1" step="1" value="' + esc(d.qty) + '" required /></div>' +
+        '<div class="modal-field"><label for="mOrderKm">直送距離 (km)</label><input type="number" id="mOrderKm" class="modal-input" min="0.5" step="0.1" value="' + esc(d.direct_km) + '" required /></div>' +
+        '<div class="modal-field"><label for="mOrderGross">自訂原毛利 (選填)</label><input type="number" id="mOrderGross" class="modal-input" min="0" step="1" value="' + esc(d.customGross) + '" placeholder="自動 $' + fmt0(m.gross) + '" /></div>' +
+        "</div>" +
+        '<div class="modal-preview-box" id="orderModalPreview">' +
+        '<div class="modal-preview-item"><span class="modal-preview-k">總實重</span><span class="modal-preview-v" id="pvWeight">' + fmt1(m.w_kg) + " kg</span></div>" +
+        '<div class="modal-preview-item"><span class="modal-preview-k">總材積</span><span class="modal-preview-v" id="pvVol">' + m.vol.toFixed(3) + " m³</span></div>" +
+        '<div class="modal-preview-item"><span class="modal-preview-k">計費重 (' + (cw.dominantDim === "volumetric" ? "材積重" : "實重") + ')</span><span class="modal-preview-v" id="pvCw">' + fmt1(cw.cw_kg) + " kg</span></div>" +
+        '<div class="modal-preview-item"><span class="modal-preview-k">預估原毛利</span><span class="modal-preview-v txt-forest" id="pvGross">$' + fmt0(effectiveGross) + "</span></div>" +
+        "</div>" +
+        '<div class="modal-foot">' +
+        '<button type="button" class="btn" id="cancelModalBtn">取消</button>' +
+        '<button type="submit" class="btn btn-primary">' + (isEdit ? "儲存變更" : "加入訂單池並最佳化") + "</button>" +
+        "</div>" +
+        "</form>" +
+        "</div></div>";
+    }
+
+    if (state.modal.type === "addSku") {
+      var sd = state.modal.draft;
+      var unitVol = Math.max(0.001, round3(((Number(sd.lengthCm) || 0) * (Number(sd.widthCm) || 0) * (Number(sd.heightCm) || 0)) / 1000000));
+      var unitCw = CALC.computeChargeableWeight(Number(sd.unitWeightKg) || 0, unitVol, state.weightStandard);
+      var unitGross = Math.round((Number(sd.unitPrice) || 0) * BASE.grossMarginRate);
+
+      var skuListHtml = state.skus.map(function (s) {
+        return '<div class="sku-mini-item">' +
+          '<div><div class="sku-mini-name">' + esc(s.name) + (s.builtin ? "" : ' <span class="badge badge-amber" style="margin-left:4px;">自訂</span>') + '</div>' +
+          '<div class="sku-mini-spec">單重 ' + s.unitWeightKg + " kg / " + s.unitLabel + " · 外箱 " + s.lengthCm + "×" + s.widthCm + "×" + s.heightCm + " cm（" + computeSkuUnitVol(s).toFixed(3) + " m³）· 批發價 $" + fmt0(s.unitPrice) + "</div></div>" +
+          "</div>";
+      }).join("");
+
+      return '<div class="modal-backdrop" id="modalBackdrop" role="dialog" aria-modal="true" aria-labelledby="modalTitle">' +
+        '<div class="modal-card">' +
+        '<div class="modal-head">' +
+        '<div><h3 class="modal-title" id="modalTitle">新增新品項規格（SKU）</h3><div class="modal-sub">輸入單件基礎實重與外箱長×寬×高（公分），日後開單只要輸入數量即自動換算</div></div>' +
+        '<button type="button" class="btn-row-icon" id="closeModalBtn" aria-label="關閉視窗">' + icon("close", 16) + "</button>" +
+        "</div>" +
+        '<form class="modal-body" id="skuModalForm">' +
+        '<div class="modal-grid-2">' +
+        '<div class="modal-field"><label for="mSkuName">品項名稱</label><input type="text" id="mSkuName" class="modal-input" value="' + esc(sd.name) + '" placeholder="例：法國鮮奶油 1L×12/箱" required /></div>' +
+        '<div class="modal-field"><label for="mSkuUnit">單位</label><input type="text" id="mSkuUnit" class="modal-input" value="' + esc(sd.unitLabel) + '" placeholder="箱 / 袋 / 盒" required /></div>' +
+        "</div>" +
+        '<div class="modal-grid-2">' +
+        '<div class="modal-field"><label for="mSkuWeight">單件基礎實重 (kg)</label><input type="number" id="mSkuWeight" class="modal-input" min="0.1" step="0.1" value="' + esc(sd.unitWeightKg) + '" required /></div>' +
+        '<div class="modal-field"><label for="mSkuPrice">單件批發價 (NT$)</label><input type="number" id="mSkuPrice" class="modal-input" min="1" step="1" value="' + esc(sd.unitPrice) + '" required /></div>' +
+        "</div>" +
+        '<div class="modal-grid-3">' +
+        '<div class="modal-field"><label for="mSkuL">外箱長 (cm)</label><input type="number" id="mSkuL" class="modal-input" min="1" step="1" value="' + esc(sd.lengthCm) + '" required /></div>' +
+        '<div class="modal-field"><label for="mSkuW">外箱寬 (cm)</label><input type="number" id="mSkuW" class="modal-input" min="1" step="1" value="' + esc(sd.widthCm) + '" required /></div>' +
+        '<div class="modal-field"><label for="mSkuH">外箱高 (cm)</label><input type="number" id="mSkuH" class="modal-input" min="1" step="1" value="' + esc(sd.heightCm) + '" required /></div>' +
+        "</div>" +
+        '<div class="modal-preview-box">' +
+        '<div class="modal-preview-item"><span class="modal-preview-k">單件材積</span><span class="modal-preview-v" id="spvVol">' + unitVol.toFixed(3) + " m³</span></div>" +
+        '<div class="modal-preview-item"><span class="modal-preview-k">單件材積重</span><span class="modal-preview-v" id="spvVolW">' + fmt1(unitCw.vol_w_kg) + " kg</span></div>" +
+        '<div class="modal-preview-item"><span class="modal-preview-k">單件計費重</span><span class="modal-preview-v" id="spvCw">' + fmt1(unitCw.cw_kg) + " kg</span></div>" +
+        '<div class="modal-preview-item"><span class="modal-preview-k">單件基礎毛利</span><span class="modal-preview-v txt-forest" id="spvGross">$' + fmt0(unitGross) + "</span></div>" +
+        "</div>" +
+        '<div><div style="font-size:var(--text-xs);font-weight:700;color:var(--ink-muted);margin-bottom:6px;">目前品項主檔（共 ' + state.skus.length + ' 項）</div><div class="sku-mini-list">' + skuListHtml + "</div></div>" +
+        '<div class="modal-foot">' +
+        '<button type="button" class="btn" id="cancelModalBtn">' + (state.modal.returnToOrderDraft ? "返回新增訂單" : "取消") + "</button>" +
+        '<button type="submit" class="btn btn-primary">儲存新品項</button>' +
+        "</div>" +
+        "</form>" +
+        "</div></div>";
+    }
+
+    return "";
+  }
+
+  // ========================================================================
+  // Interactive Micro-Engine Initializers (V1 AIMRAN + Transitions.dev + Drag)
+  // ========================================================================
+
   function initHoverPillNav() {
     var list = document.getElementById("hpNavList");
     var pill = document.getElementById("hpPill");
@@ -997,14 +1337,10 @@
       });
     });
 
-    list.addEventListener("mouseleave", function () {
-      pill.classList.remove("is-on");
-    });
-
+    list.addEventListener("mouseleave", function () { pill.classList.remove("is-on"); });
     global.addEventListener("resize", function () { placeLine(true); }, { once: true });
   }
 
-  // 2. Transitions.dev Sliding Pill Tabs
   function initSlidingTabs() {
     document.querySelectorAll("[data-sliding-tabs]").forEach(function (group) {
       var pill = group.querySelector(".t-tabs-pill");
@@ -1018,19 +1354,16 @@
     });
   }
 
-  // 3. AIMRAN Gliding Toolbar Tooltip
   function initGlidingTooltips() {
     document.querySelectorAll("[data-glide-bar]").forEach(function (bar) {
       var tt = bar.querySelector(".glide-tt");
       if (!tt) return;
-      var btns = bar.querySelectorAll("button[aria-label]");
-      btns.forEach(function (btn) {
+      bar.querySelectorAll("button[aria-label]").forEach(function (btn) {
         function show() {
           var label = btn.getAttribute("aria-label");
           if (!label) return;
           tt.textContent = label;
-          var x = btn.offsetLeft + btn.offsetWidth / 2;
-          tt.style.setProperty("--x", x + "px");
+          tt.style.setProperty("--x", (btn.offsetLeft + btn.offsetWidth / 2) + "px");
           tt.classList.add("is-show");
         }
         btn.addEventListener("mouseenter", show);
@@ -1041,7 +1374,167 @@
     });
   }
 
-  // 4. Interactive Map Sync & Real Road Distance Recalculation
+  // Press-and-Hold & Handle Pointer Drag-and-Drop Reordering
+  function initOrderDragAndDrop() {
+    if (activeDragCleanup) {
+      activeDragCleanup();
+      activeDragCleanup = null;
+    }
+    var tbody = document.querySelector("#orderPoolTable tbody");
+    if (!tbody) return;
+
+    var dragState = null;
+
+    function clearIndicators() {
+      tbody.querySelectorAll("tr").forEach(function (tr) {
+        tr.classList.remove("is-drag-over-top", "is-drag-over-bottom", "is-dragging");
+      });
+    }
+
+    function stopDrag(commit) {
+      if (!dragState) return;
+      var ds = dragState;
+      dragState = null;
+      if (ds.holdTimer) clearTimeout(ds.holdTimer);
+      if (ds.ghost && ds.ghost.parentNode) ds.ghost.parentNode.removeChild(ds.ghost);
+      clearIndicators();
+      document.removeEventListener("pointermove", onMove);
+      document.removeEventListener("pointerup", onUp);
+      document.removeEventListener("pointercancel", onCancel);
+
+      if (commit && ds.active && ds.targetOid && ds.targetOid !== ds.oid) {
+        var sorted = getSortedOrders();
+        var fromIdx = sorted.findIndex(function (o) { return o.id === ds.oid; });
+        if (fromIdx >= 0) {
+          var moved = sorted.splice(fromIdx, 1)[0];
+          var toIdx = sorted.findIndex(function (o) { return o.id === ds.targetOid; });
+          if (toIdx >= 0) {
+            var insertIdx = ds.placeAfter ? toIdx + 1 : toIdx;
+            sorted.splice(insertIdx, 0, moved);
+            sorted.forEach(function (o, i) {
+              o.seq = i + 1;
+              delete o.leg_km_override;
+              delete o.return_km_override;
+            });
+            state.routeMode = "manual";
+            state.routeGeometry = null;
+            render();
+            pushToast("已將訂單 " + moved.id + "（" + moved.stop + "）移至第 " + (insertIdx + 1) + " 站");
+          }
+        }
+      }
+    }
+
+    function activateDrag(ds, clientX, clientY) {
+      ds.active = true;
+      var row = tbody.querySelector('tr[data-drag-oid="' + ds.oid + '"]');
+      if (row) row.classList.add("is-dragging");
+      var orderObj = state.orders.find(function (o) { return o.id === ds.oid; });
+      var ghost = document.createElement("div");
+      ghost.className = "drag-floating-ghost";
+      ghost.textContent = "拖曳中：訂單 " + ds.oid + (orderObj ? (" · " + orderObj.stop) : "");
+      ghost.style.left = clientX + "px";
+      ghost.style.top = clientY + "px";
+      document.body.appendChild(ghost);
+      ds.ghost = ghost;
+    }
+
+    function onMove(ev) {
+      if (!dragState) return;
+      var dx = ev.clientX - dragState.startX;
+      var dy = ev.clientY - dragState.startY;
+      if (!dragState.active) {
+        if (dragState.immediate && Math.hypot(dx, dy) >= 4) {
+          activateDrag(dragState, ev.clientX, ev.clientY);
+        } else if (!dragState.immediate && Math.hypot(dx, dy) > 10) {
+          stopDrag(false);
+          return;
+        } else {
+          return;
+        }
+      }
+      ev.preventDefault();
+      if (dragState.ghost) {
+        dragState.ghost.style.left = ev.clientX + "px";
+        dragState.ghost.style.top = ev.clientY + "px";
+      }
+      var rows = Array.prototype.slice.call(tbody.querySelectorAll("tr[data-drag-oid]"));
+      rows.forEach(function (tr) { tr.classList.remove("is-drag-over-top", "is-drag-over-bottom"); });
+      var hitRow = null;
+      var placeAfter = false;
+      for (var i = 0; i < rows.length; i++) {
+        var rect = rows[i].getBoundingClientRect();
+        if (ev.clientY >= rect.top && ev.clientY <= rect.bottom) {
+          hitRow = rows[i];
+          placeAfter = ev.clientY > rect.top + rect.height / 2;
+          break;
+        }
+      }
+      if (!hitRow && rows.length > 0) {
+        var firstR = rows[0].getBoundingClientRect();
+        var lastR = rows[rows.length - 1].getBoundingClientRect();
+        if (ev.clientY < firstR.top) { hitRow = rows[0]; placeAfter = false; }
+        else if (ev.clientY > lastR.bottom) { hitRow = rows[rows.length - 1]; placeAfter = true; }
+      }
+      if (hitRow) {
+        dragState.targetOid = hitRow.getAttribute("data-drag-oid");
+        dragState.placeAfter = placeAfter;
+        if (dragState.targetOid !== dragState.oid) {
+          hitRow.classList.add(placeAfter ? "is-drag-over-bottom" : "is-drag-over-top");
+        }
+      }
+    }
+
+    function onUp() { stopDrag(true); }
+    function onCancel() { stopDrag(false); }
+
+    function startTracking(oid, ev, immediate) {
+      if (ev.button !== 0 && ev.pointerType === "mouse") return;
+      stopDrag(false);
+      dragState = {
+        oid: oid,
+        immediate: immediate,
+        active: false,
+        startX: ev.clientX,
+        startY: ev.clientY,
+        targetOid: null,
+        placeAfter: false,
+        ghost: null,
+        holdTimer: null
+      };
+      if (!immediate) {
+        dragState.holdTimer = setTimeout(function () {
+          if (dragState && !dragState.active) {
+            activateDrag(dragState, dragState.startX, dragState.startY);
+          }
+        }, 170);
+      }
+      document.addEventListener("pointermove", onMove, { passive: false });
+      document.addEventListener("pointerup", onUp);
+      document.addEventListener("pointercancel", onCancel);
+    }
+
+    tbody.querySelectorAll("[data-drag-handle]").forEach(function (handle) {
+      handle.addEventListener("pointerdown", function (ev) {
+        ev.preventDefault();
+        startTracking(handle.getAttribute("data-drag-handle"), ev, true);
+      });
+    });
+
+    tbody.querySelectorAll("[data-hold-drag]").forEach(function (cell) {
+      cell.addEventListener("pointerdown", function (ev) {
+        if (ev.target.closest("input, button, a, label, select")) return;
+        startTracking(cell.getAttribute("data-hold-drag"), ev, false);
+      });
+    });
+
+    activeDragCleanup = function () { stopDrag(false); };
+  }
+
+  // ========================================================================
+  // Interactive Map Sync & Real Road Distance Recalculation
+  // ========================================================================
+
   var routeReqSeq = 0;
 
   function applyEstimatedDistancesNow() {
@@ -1091,7 +1584,6 @@
       state.routeGeometry = routeRes.geometry;
       state.distanceMode = "osrm";
 
-      // Also refine direct_km for active moved order if it's an order
       var movedOrder = state.orders.find(function (x) { return x.id === state.mapTarget; });
       if (movedOrder && isFinite(movedOrder.lat)) {
         MAP.fetchOsrmDirectKm(state.depotCoords, { lat: movedOrder.lat, lng: movedOrder.lng }).then(function (dkm) {
@@ -1107,31 +1599,30 @@
     });
   }
 
-    // Address search result -> update target coordinates & recalc real road distances
-    function moveMapTargetTo(targetId, lat, lng, explicitName) {
-      state.mapTarget = targetId;
-      state.mapFitNext = true;
+  function moveMapTargetTo(targetId, lat, lng, explicitName) {
+    state.mapTarget = targetId;
+    state.mapFitNext = true;
 
-      if (targetId === "depot") {
-        state.depotCoords = { lat: lat, lng: lng };
-        state.depot = explicitName || state.depot;
-      } else {
-        var targetOrder = state.orders.find(function (o) { return o.id === targetId; });
-        if (!targetOrder) return;
-        targetOrder.lat = lat;
-        targetOrder.lng = lng;
-        if (explicitName) targetOrder.stop = explicitName;
-      }
-
-      applyEstimatedDistancesNow();
-      render();
-      pushToast("已定位「" + (explicitName || targetId) + "」並更新路線距離");
-      recalcRealRoadDistances(true);
+    if (targetId === "depot") {
+      state.depotCoords = { lat: lat, lng: lng };
+      state.depot = explicitName || state.depot;
+    } else {
+      var targetOrder = state.orders.find(function (o) { return o.id === targetId; });
+      if (!targetOrder) return;
+      targetOrder.lat = lat;
+      targetOrder.lng = lng;
+      if (explicitName) targetOrder.stop = explicitName;
     }
+
+    applyEstimatedDistancesNow();
+    render();
+    pushToast("已定位「" + (explicitName || targetId) + "」並自動重算最佳路線");
+    recalcRealRoadDistances(true);
+  }
 
   function mountMapIfVisible(outcome) {
     if (!MAP) return;
-    if (state.stage !== 1 || !state.mapOpen) {
+    if (state.step !== 1 || !state.mapOpen) {
       MAP.destroy();
       return;
     }
@@ -1164,39 +1655,121 @@
   // ========================================================================
 
   function render() {
-    var root = document.getElementById("appRoot");
-    if (!root) return;
+    if (isRendering) {
+      pendingRender = true;
+      return;
+    }
+    isRendering = true;
+    try {
+      var root = document.getElementById("appRoot");
+      if (!root) return;
 
-    var outcome = computeResult();
-    var body = "";
-    if (state.stage === 1) body = renderStage1(outcome);
-    else if (state.stage === 2) body = renderStage2(outcome);
-    else if (state.stage === 3) body = renderStage3(outcome);
-    else body = renderStage4(outcome);
+      var outcome = computeResult();
+      var body = "";
+      if (state.step === 1) body = renderOrdersSection(outcome);
+      else if (state.step === 2) body = renderFreightSection(outcome);
+      else if (state.step === 3) body = renderCarbonSection(outcome);
+      else body = renderProfitSection(outcome);
 
-    root.innerHTML = renderHeader() + '<main class="app-main">' + body + "</main>";
-    initHoverPillNav();
-    initSlidingTabs();
-    initGlidingTooltips();
-    mountMapIfVisible(outcome);
-    bindEvents(outcome);
+      root.innerHTML = renderHeader(outcome) + '<main class="app-main">' + body + "</main>" + renderModal();
+      initHoverPillNav();
+      initSlidingTabs();
+      initGlidingTooltips();
+      initOrderDragAndDrop();
+      mountMapIfVisible(outcome);
+      bindEvents(outcome);
+    } finally {
+      isRendering = false;
+      if (pendingRender) {
+        pendingRender = false;
+        scheduleRender();
+      }
+    }
+  }
+
+  function restoreAutoOptimization(msg) {
+    state.routeMode = "auto";
+    state.modeOverride = null;
+    state.ltlOrderIds = [];
+    state.lastDispatchChange = null;
+    state.routeGeometry = null;
+    state.orders.forEach(function (o) {
+      delete o.leg_km_override;
+      delete o.return_km_override;
+    });
+    render();
+    pushToast(msg || "已恢復系統自動最佳路線與派送配置");
+  }
+
+  function openAddOrderModal(editOrderId) {
+    if (editOrderId) {
+      var target = state.orders.find(function (o) { return o.id === editOrderId; });
+      if (!target) return;
+      state.modal = {
+        type: "addOrder",
+        editOrderId: target.id,
+        draft: {
+          stop: target.stop,
+          skuId: target.skuId || state.skus[0].id,
+          qty: target.qty || 1,
+          direct_km: target.direct_km.toFixed(1),
+          customGross: target.grossOverride ? String(Math.round(target.gross)) : "",
+          lat: target.lat,
+          lng: target.lng
+        }
+      };
+    } else {
+      state.modal = {
+        type: "addOrder",
+        editOrderId: null,
+        draft: {
+          stop: "",
+          skuId: state.skus[0].id,
+          qty: 4,
+          direct_km: "15.0",
+          customGross: "",
+          lat: null,
+          lng: null
+        }
+      };
+    }
+    render();
+  }
+
+  function openAddSkuModal(returnToOrderDraft) {
+    state.modal = {
+      type: "addSku",
+      returnToOrderDraft: returnToOrderDraft || null,
+      draft: {
+        name: "",
+        unitLabel: "箱",
+        unitWeightKg: "10",
+        lengthCm: "45",
+        widthCm: "35",
+        heightCm: "30",
+        unitPrice: "1500"
+      }
+    };
+    render();
   }
 
   function bindEvents(outcome) {
     var brand = document.getElementById("brandHomeBtn");
     if (brand) {
       brand.addEventListener("click", function () {
-        state.stage = 1;
+        state.step = 1;
         state.csvMenuOpen = false;
         render();
+        global.scrollTo({ top: 0, behavior: "smooth" });
       });
     }
 
-    document.querySelectorAll("[data-stage]").forEach(function (btn) {
+    // Progressive Checkout Step Navigation (Forward grows header trail; Back shrinks it!)
+    document.querySelectorAll("[data-go-step]").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        var next = parseInt(btn.getAttribute("data-stage"), 10);
-        if (!isNaN(next) && next >= 1 && next <= 4) {
-          state.stage = next;
+        var next = parseInt(btn.getAttribute("data-go-step"), 10);
+        if (!isNaN(next) && next >= 1 && next <= 4 && next !== state.step) {
+          state.step = next;
           state.csvMenuOpen = false;
           render();
           global.scrollTo({ top: 0, behavior: "smooth" });
@@ -1204,7 +1777,7 @@
       });
     });
 
-    // Transitions.dev Grid Accordion (toggles attribute directly for smooth CSS animation without full DOM wipe!)
+    // Transitions.dev Grid Accordion
     document.querySelectorAll("[data-acc-toggle]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         var key = btn.getAttribute("data-acc-toggle");
@@ -1218,7 +1791,7 @@
       });
     });
 
-    // Transitions.dev Origin-Aware CSV Menu Dropdown
+    // CSV Popover
     var csvBtn = document.getElementById("csvMenuBtn");
     var csvPop = document.getElementById("csvPopover");
     if (csvBtn && csvPop) {
@@ -1231,7 +1804,7 @@
       csvPop.addEventListener("click", function (ev) { ev.stopPropagation(); });
     }
 
-    // Weight Standard Sliding Tabs
+    // Weight & Carbon Standards
     document.querySelectorAll("[data-weight-std]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         state.weightStandard = btn.getAttribute("data-weight-std");
@@ -1240,7 +1813,6 @@
       });
     });
 
-    // Carbon Standard Sliding Tabs
     document.querySelectorAll("[data-carbon-std]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         state.carbonStandard = btn.getAttribute("data-carbon-std");
@@ -1249,7 +1821,6 @@
       });
     });
 
-    // Stage 03 Chart View Sliding Tabs
     document.querySelectorAll("[data-chart-tab]").forEach(function (btn) {
       btn.addEventListener("click", function () {
         state.stage3ChartTab = btn.getAttribute("data-chart-tab");
@@ -1257,44 +1828,85 @@
       });
     });
 
-    // AIMRAN Animated Written Status Switch (Table Scale)
     document.querySelectorAll("[data-toggle-table]").forEach(function (cb) {
       cb.addEventListener("change", function () {
         var k = cb.getAttribute("data-toggle-table");
         state.tableExpanded[k] = cb.checked;
-        // Let the written-status switch animate briefly before expanding columns
         setTimeout(function () { render(); }, 120);
       });
     });
 
-    // Stage 01 Order Checkbox & Reorder
+    // Order selection checkbox
     document.querySelectorAll("[data-toggle-order]").forEach(function (cb) {
       cb.addEventListener("change", function () {
         var oid = cb.getAttribute("data-toggle-order");
         state.orders.forEach(function (o) { if (o.id === oid) o.selected = cb.checked; });
-        state.modeOverride = null;
-        render();
+        scheduleRender();
       });
     });
 
-    document.querySelectorAll("[data-move-order]").forEach(function (btn) {
+    // Inline Qty edit -> auto recalculates w_kg, vol, gross
+    document.querySelectorAll("[data-edit-qty]").forEach(function (inp) {
+      inp.addEventListener("change", function () {
+        var oid = inp.getAttribute("data-edit-qty");
+        var q = parseInt(inp.value, 10);
+        if (!Number.isFinite(q) || q < 1) { scheduleRender(); return; }
+        state.orders.forEach(function (o) {
+          if (o.id === oid) applySkuQtyToOrder(o, q);
+        });
+        scheduleRender();
+        pushToast("已更新訂單 " + oid + " 數量並自動重算實重、材積與最佳排程");
+      });
+    });
+
+    // Reset manual gross override back to SKU formula
+    document.querySelectorAll("[data-reset-gross]").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        var oid = btn.getAttribute("data-move-order");
-        var dir = parseInt(btn.getAttribute("data-dir"), 10);
-        var sorted = getSortedOrders();
-        var idx = sorted.findIndex(function (o) { return o.id === oid; });
-        var target = idx + dir;
-        if (idx < 0 || target < 0 || target >= sorted.length) return;
-        var tmp = sorted[idx].seq;
-        sorted[idx].seq = sorted[target].seq;
-        sorted[target].seq = tmp;
-        getSortedOrders().forEach(function (o, i) { o.seq = i + 1; });
+        var oid = btn.getAttribute("data-reset-gross");
+        state.orders.forEach(function (o) {
+          if (o.id === oid) {
+            o.grossOverride = false;
+            applySkuQtyToOrder(o, o.qty || 1);
+          }
+        });
         render();
-        pushToast("訂單 " + oid + " 順序已更新並重算里程");
+        pushToast("訂單 " + oid + " 已恢復為「單件毛利 × 數量」公式計算");
       });
     });
 
-    // Interactive Map Panel Controls (Address Search Driven — No Click/Drag Move, No Preset Chips)
+    // Restore Auto Optimization buttons
+    ["restoreAutoTopBtn", "restoreAutoFreightBtn"].forEach(function (id) {
+      var el = document.getElementById(id);
+      if (el) el.addEventListener("click", function () { restoreAutoOptimization(); });
+    });
+
+    // Open Add/Edit Order & Add SKU Modals
+    var addOrderBtn = document.getElementById("openAddOrderBtn");
+    if (addOrderBtn) addOrderBtn.addEventListener("click", function () { openAddOrderModal(null); });
+
+    var addSkuBtn = document.getElementById("openAddSkuBtn");
+    if (addSkuBtn) addSkuBtn.addEventListener("click", function () { openAddSkuModal(null); });
+
+    document.querySelectorAll("[data-open-edit-order]").forEach(function (btn) {
+      btn.addEventListener("click", function () { openAddOrderModal(btn.getAttribute("data-open-edit-order")); });
+    });
+
+    document.querySelectorAll("[data-delete-order]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var oid = btn.getAttribute("data-delete-order");
+        if (state.orders.length <= 1) {
+          pushToast("至少需保留 1 筆訂單以維持試算");
+          return;
+        }
+        state.orders = state.orders.filter(function (o) { return o.id !== oid; });
+        state.ltlOrderIds = state.ltlOrderIds.filter(function (id) { return id !== oid; });
+        state.routeGeometry = null;
+        render();
+        pushToast("已刪除訂單 " + oid);
+      });
+    });
+
+    // Map Controls (Fixed: clicking same pin closes map + explicit X close button inside map panel)
     var toggleMapBtn = document.getElementById("toggleMapBtn");
     if (toggleMapBtn) {
       toggleMapBtn.addEventListener("click", function () {
@@ -1307,9 +1919,23 @@
       });
     }
 
+    var closeMapPanelBtn = document.getElementById("closeMapPanelBtn");
+    if (closeMapPanelBtn) {
+      closeMapPanelBtn.addEventListener("click", function () {
+        state.mapOpen = false;
+        render();
+      });
+    }
+
     document.querySelectorAll("[data-pick-map-target]").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        state.mapTarget = btn.getAttribute("data-pick-map-target");
+        var nextTarget = btn.getAttribute("data-pick-map-target");
+        if (state.mapOpen && state.mapTarget === nextTarget) {
+          state.mapOpen = false;
+          render();
+          return;
+        }
+        state.mapTarget = nextTarget;
         state.mapOpen = true;
         state.mapFitNext = true;
         render();
@@ -1329,11 +1955,7 @@
     });
 
     var recalcRoadBtn = document.getElementById("recalcRoadBtn");
-    if (recalcRoadBtn) {
-      recalcRoadBtn.addEventListener("click", function () {
-        recalcRealRoadDistances(false);
-      });
-    }
+    if (recalcRoadBtn) recalcRoadBtn.addEventListener("click", function () { recalcRealRoadDistances(false); });
 
     var mapSearchForm = document.getElementById("mapSearchForm");
     if (mapSearchForm && MAP) {
@@ -1353,35 +1975,27 @@
       });
     }
 
-    // Stage 01 Depot Location Edit
+    // Inline Depot / Stop / Field / Override Edits (coalesced via scheduleRender to prevent Chrome blur DOMException)
     var depotInp = document.getElementById("depotInput");
     if (depotInp) {
       depotInp.addEventListener("change", function () {
-        var val = depotInp.value.trim();
-        state.depot = val || BASE.depot;
-        render();
+        state.depot = depotInp.value.trim() || BASE.depot;
+        scheduleRender();
         pushToast("已更新出發地點：" + state.depot);
       });
     }
 
-    // Stage 01 Destination Location Inline Edit
     document.querySelectorAll("[data-edit-stop]").forEach(function (inp) {
       inp.addEventListener("change", function () {
         var oid = inp.getAttribute("data-edit-stop");
         var nextStop = inp.value.trim();
-        if (!nextStop) {
-          render();
-          return;
-        }
+        if (!nextStop) { scheduleRender(); return; }
         var distFromDepot = BASE.distanceMatrix && BASE.distanceMatrix[state.depot] && BASE.distanceMatrix[state.depot][nextStop];
         var knownCoord = BASE.stopCoords && BASE.stopCoords[nextStop];
         state.orders.forEach(function (o) {
           if (o.id !== oid) return;
           o.stop = nextStop;
-          if (knownCoord) {
-            o.lat = knownCoord.lat;
-            o.lng = knownCoord.lng;
-          }
+          if (knownCoord) { o.lat = knownCoord.lat; o.lng = knownCoord.lng; }
           if (typeof distFromDepot === "number" && distFromDepot > 0) {
             o.direct_km = distFromDepot;
             delete o.leg_km_override;
@@ -1389,26 +2003,28 @@
             o.district = "";
           }
         });
-        render();
+        scheduleRender();
         pushToast("訂單 " + oid + " 地點已改為「" + nextStop + "」");
       });
     });
 
-    // Stage 01 Direct Distance & Gross Margin Inline Edit
     document.querySelectorAll("[data-edit-field]").forEach(function (inp) {
       inp.addEventListener("change", function () {
         var field = inp.getAttribute("data-edit-field");
         var oid = inp.getAttribute("data-oid");
         var num = parseFloat(inp.value);
         if (!Number.isFinite(num) || (field === "direct_km" && num <= 0) || (field === "gross" && num < 0)) {
-          render();
+          scheduleRender();
           return;
         }
         state.orders.forEach(function (o) {
-          if (o.id === oid) o[field] = num;
+          if (o.id === oid) {
+            o[field] = num;
+            if (field === "gross") o.grossOverride = true;
+          }
         });
-        render();
-        pushToast("已更新訂單 " + oid + (field === "direct_km" ? " 直送距" : " 原毛利"));
+        scheduleRender();
+        pushToast("已更新訂單 " + oid + (field === "direct_km" ? " 直送距" : " 手動原毛利"));
       });
     });
 
@@ -1423,7 +2039,7 @@
           if (num === null || !Number.isFinite(num) || (field === "leg_km_override" && num <= 0) || num < 0) delete o[field];
           else o[field] = num;
         });
-        render();
+        scheduleRender();
         pushToast("已更新訂單 " + oid + " 自訂值");
       });
     });
@@ -1437,79 +2053,85 @@
       });
     }
 
-    // Stage 02 Smart Optimization Apply & Undo
-    var applyOptBtn = document.getElementById("applyOptBtn");
-    if (applyOptBtn) {
-      applyOptBtn.addEventListener("click", function () {
-        var opt = CALC.optimizeTripPlan({
-          orders: state.orders,
-          depot: state.depot,
-          depotCoords: state.depotCoords,
-          distanceMatrix: BASE.distanceMatrix,
-          weightStandard: state.weightStandard,
-          carbonStandard: state.carbonStandard,
-          pricing: state.pricing,
-          modeOverride: state.modeOverride,
-          ltlOrderIds: state.ltlOrderIds
-        });
-        if (!state.preOptSnapshot) {
-          state.preOptSnapshot = {
-            orders: cloneOrders(state.orders),
-            modeOverride: state.modeOverride,
-            ltlOrderIds: state.ltlOrderIds.slice()
-          };
-        }
-        var seqMap = {};
-        opt.best.orderedIds.forEach(function (id, idx) { seqMap[id] = idx + 1; });
-        var offset = opt.best.orderedIds.length;
-        opt.best.ltlOrderIds.forEach(function (id, idx) { seqMap[id] = offset + idx + 1; });
-        state.orders.forEach(function (o) {
-          if (seqMap[o.id]) o.seq = seqMap[o.id];
-          delete o.leg_km_override;
-          delete o.return_km_override;
-        });
-        state.ltlOrderIds = opt.best.ltlOrderIds.slice();
-        state.modeOverride = opt.best.ltlOrderIds.length > 0 ? "hybrid" : opt.best.mode;
-        state.routeGeometry = null;
-        render();
-        pushToast("已套用智慧最佳化：總淨利提升至 +$" + fmt1(opt.best.totalNet));
-      });
-    }
-
-    var undoOptBtn = document.getElementById("undoOptBtn");
-    if (undoOptBtn) {
-      undoOptBtn.addEventListener("click", function () {
-        if (!state.preOptSnapshot) return;
-        state.orders = cloneOrders(state.preOptSnapshot.orders);
-        state.modeOverride = state.preOptSnapshot.modeOverride;
-        state.ltlOrderIds = state.preOptSnapshot.ltlOrderIds.slice();
-        state.preOptSnapshot = null;
-        state.routeGeometry = null;
-        render();
-        pushToast("已還原原本配送排程");
-      });
-    }
-
-    // Stage 02 Mode Select & Pricing Inputs
+    // Freight Mode Card Select (Switches to manual override of chosen delivery mode)
     document.querySelectorAll("[data-select-mode]").forEach(function (btn) {
       btn.addEventListener("click", function () {
-        state.modeOverride = btn.getAttribute("data-select-mode");
-        state.ltlOrderIds = [];
+        var mode = btn.getAttribute("data-select-mode");
+        state.routeMode = "manual";
+        state.modeOverride = mode;
+        state.ltlOrderIds = mode === "outsource_ltl"
+          ? state.orders.filter(function (o) { return o.selected !== false; }).map(function (o) { return o.id; })
+          : [];
         render();
         pushToast("已切換採用出貨方案");
       });
     });
 
-    var resetAuto = document.getElementById("resetAutoBtn");
-    if (resetAuto) {
-      resetAuto.addEventListener("click", function () {
-        state.modeOverride = null;
-        state.ltlOrderIds = [];
+    // Per-order Mutually Exclusive Segmented Dispatch Choice with Before -> After Impact Snapshot
+    document.querySelectorAll("[data-set-dispatch]").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        var oid = btn.getAttribute("data-set-dispatch");
+        var ch = btn.getAttribute("data-channel");
+        var beforeRes = outcome && outcome.ok ? outcome.data : null;
+        var beforeOrder = beforeRes ? beforeRes.orders.find(function (o) { return o.id === oid; }) : null;
+        var fromCh = beforeOrder && beforeOrder.deliveryChannel === "outsource_ltl" ? "ltl" : "self";
+        if (fromCh === ch) return;
+
+        var selectedIds = state.orders.filter(function (o) { return o.selected !== false; }).map(function (o) { return o.id; });
+        var ltlSet = {};
+        if (state.modeOverride === "outsource_ltl") {
+          selectedIds.forEach(function (id) { ltlSet[id] = true; });
+        } else {
+          state.ltlOrderIds.forEach(function (id) { ltlSet[id] = true; });
+        }
+        if (ch === "ltl") ltlSet[oid] = true;
+        else delete ltlSet[oid];
+
+        var nextLtl = selectedIds.filter(function (id) { return Boolean(ltlSet[id]); });
+        state.routeMode = "manual";
+        state.ltlOrderIds = nextLtl;
+        if (nextLtl.length === 0) state.modeOverride = "self";
+        else if (nextLtl.length === selectedIds.length) state.modeOverride = "outsource_ltl";
+        else state.modeOverride = "hybrid";
+        state.accOpen.hybridDetail = true;
+
+        var afterOutcome = computeResult();
+        if (beforeRes && beforeOrder && afterOutcome.ok) {
+          var afterRes = afterOutcome.data;
+          var afterOrder = afterRes.orders.find(function (o) { return o.id === oid; }) || beforeOrder;
+          state.lastDispatchChange = {
+            oid: oid,
+            stop: afterOrder.stop,
+            fromChannel: fromCh,
+            toChannel: ch,
+            beforeTotalCost: beforeRes.totals.total_cost,
+            afterTotalCost: afterRes.totals.total_cost,
+            costDiff: afterRes.totals.total_cost - beforeRes.totals.total_cost,
+            beforeTotalNet: beforeRes.totals.total_net,
+            afterTotalNet: afterRes.totals.total_net,
+            beforeRoundtripKm: beforeRes.route.roundtrip_km,
+            afterRoundtripKm: afterRes.route.roundtrip_km,
+            kmDiff: afterRes.route.roundtrip_km - beforeRes.route.roundtrip_km,
+            beforeOrderCost: beforeOrder.allocatedCost,
+            afterOrderCost: afterOrder.allocatedCost,
+            beforeOrderNet: beforeOrder.netProfit,
+            afterOrderNet: afterOrder.netProfit
+          };
+        }
         render();
-        pushToast("已恢復自動推薦最省方案");
+        pushToast("訂單 " + oid + " 已改為「" + (ch === "ltl" ? "改派外包零擔" : "併車自送") + "」，已顯示前後變動摘要");
+      });
+    });
+
+    var dismissImpactBtn = document.getElementById("dismissImpactBtn");
+    if (dismissImpactBtn) {
+      dismissImpactBtn.addEventListener("click", function () {
+        state.lastDispatchChange = null;
+        render();
       });
     }
 
+    // Pricing Inputs
     document.querySelectorAll("[data-pricing]").forEach(function (inp) {
       inp.addEventListener("change", function () {
         var parts = inp.getAttribute("data-pricing").split(".");
@@ -1520,7 +2142,7 @@
           var v = parseFloat(raw);
           if (Number.isFinite(v) && v >= 0) state.pricing[parts[0]][parts[1]] = v;
         }
-        render();
+        scheduleRender();
         pushToast("已依合約費率重新比價");
       });
     });
@@ -1534,17 +2156,16 @@
       });
     }
 
-    // Stage 03 Jump -> Stage 04
+    // Jump to Profit & Cert (Advances progressive flow to Step 4)
     document.querySelectorAll("[data-jump-order]").forEach(function (el) {
       el.addEventListener("click", function () {
         state.selectedOrderId = el.getAttribute("data-jump-order");
-        state.stage = 4;
+        state.step = 4;
         render();
         global.scrollTo({ top: 0, behavior: "smooth" });
       });
     });
 
-    // Stage 04 Pick Order
     document.querySelectorAll("[data-pick-order]").forEach(function (el) {
       el.addEventListener("click", function () {
         state.selectedOrderId = el.getAttribute("data-pick-order");
@@ -1557,28 +2178,31 @@
     if (expAlloc && outcome.ok) expAlloc.addEventListener("click", function () { exportAllocationCsv(outcome.data); });
     var expWb = document.getElementById("exportWbBtn");
     if (expWb && outcome.ok) expWb.addEventListener("click", function () { exportWritebackCsv(outcome.data); });
-    var printBtn = document.getElementById("printCertBtn");
-    if (printBtn) printBtn.addEventListener("click", function () { pushToast("已開啟憑證列印／PDF 視窗"); global.print(); });
+    ["printCertBtn", "headerPrintBtn"].forEach(function (pid) {
+      var pb = document.getElementById(pid);
+      if (pb) pb.addEventListener("click", function () { pushToast("已開啟憑證列印／PDF 視窗"); global.print(); });
+    });
 
-    // CSV Dropdown Controls
+    // CSV Controls
     var dlTpl = document.getElementById("downloadTplBtn");
     if (dlTpl) dlTpl.addEventListener("click", function () { downloadCsv("GreenERP_標準訂單範本.csv", BASE.sampleCsv); pushToast("已下載標準 CSV 範本"); });
 
     function restoreBase() {
       state.depot = BASE.depot || "五股倉";
       state.depotCoords = Object.assign({}, BASE.depotCoords || { lat: 25.0672, lng: 121.4526 });
+      state.skus = cloneSkus(BASE.skuCatalog);
       state.orders = cloneOrders(BASE.orders);
       state.sourceLabel = "德麥 113 年財報基準";
       state.errorMsg = "";
+      state.routeMode = "auto";
       state.modeOverride = null;
       state.ltlOrderIds = [];
-      state.preOptSnapshot = null;
       state.routeGeometry = null;
       state.distanceMode = "matrix";
       state.csvMenuOpen = false;
       state.mapFitNext = true;
       render();
-      pushToast("已恢復德麥 113 年真實基準 6 筆");
+      pushToast("已恢復德麥 113 年真實基準 6 筆並自動最佳化");
     }
     var rBase = document.getElementById("restoreBaselineBtn");
     if (rBase) rBase.addEventListener("click", restoreBase);
@@ -1613,9 +2237,275 @@
         r.readAsText(f, "utf-8");
       });
     }
+
+    // Bind Modal Events
+    bindModalEvents();
   }
 
-  // Close origin-aware popover on outside click / Escape
+  function bindModalEvents() {
+    if (!state.modal) return;
+    var backdrop = document.getElementById("modalBackdrop");
+    var closeBtn = document.getElementById("closeModalBtn");
+    var cancelBtn = document.getElementById("cancelModalBtn");
+
+    function closeModal() {
+      if (state.modal && state.modal.type === "addSku" && state.modal.returnToOrderDraft) {
+        state.modal = {
+          type: "addOrder",
+          editOrderId: state.modal.returnToOrderDraft.editOrderId || null,
+          draft: state.modal.returnToOrderDraft.draft
+        };
+      } else {
+        state.modal = null;
+      }
+      render();
+    }
+
+    if (closeBtn) closeBtn.addEventListener("click", closeModal);
+    if (cancelBtn) cancelBtn.addEventListener("click", closeModal);
+    if (backdrop) {
+      backdrop.addEventListener("click", function (ev) {
+        if (ev.target === backdrop) closeModal();
+      });
+    }
+
+    if (state.modal.type === "addOrder") {
+      var stopInp = document.getElementById("mOrderStop");
+      var skuSel = document.getElementById("mOrderSku");
+      var qtyInp = document.getElementById("mOrderQty");
+      var kmInp = document.getElementById("mOrderKm");
+      var grossInp = document.getElementById("mOrderGross");
+
+      function syncOrderPreview() {
+        var d = state.modal.draft;
+        d.stop = stopInp.value;
+        d.skuId = skuSel.value;
+        d.qty = qtyInp.value;
+        d.direct_km = kmInp.value;
+        d.customGross = grossInp.value;
+        var sku = getSkuById(d.skuId) || state.skus[0];
+        var m = computeSkuOrderMetrics(sku, d.qty);
+        var cw = CALC.computeChargeableWeight(m.w_kg, m.vol, state.weightStandard);
+        var effGross = d.customGross !== "" && Number.isFinite(parseFloat(d.customGross))
+          ? Math.max(0, Math.round(parseFloat(d.customGross)))
+          : m.gross;
+        grossInp.placeholder = "自動 $" + fmt0(m.gross);
+        var pvW = document.getElementById("pvWeight");
+        var pvV = document.getElementById("pvVol");
+        var pvC = document.getElementById("pvCw");
+        var pvG = document.getElementById("pvGross");
+        if (pvW) pvW.textContent = fmt1(m.w_kg) + " kg";
+        if (pvV) pvV.textContent = m.vol.toFixed(3) + " m³";
+        if (pvC) pvC.textContent = fmt1(cw.cw_kg) + " kg";
+        if (pvG) pvG.textContent = "$" + fmt0(effGross);
+      }
+
+      if (stopInp) {
+        stopInp.addEventListener("change", function () {
+          var val = stopInp.value.trim();
+          var dist = BASE.distanceMatrix && BASE.distanceMatrix[state.depot] && BASE.distanceMatrix[state.depot][val];
+          var coord = BASE.stopCoords && BASE.stopCoords[val];
+          if (typeof dist === "number" && dist > 0) kmInp.value = dist.toFixed(1);
+          if (coord) {
+            state.modal.draft.lat = coord.lat;
+            state.modal.draft.lng = coord.lng;
+          }
+          syncOrderPreview();
+        });
+      }
+      if (skuSel) skuSel.addEventListener("change", syncOrderPreview);
+      if (qtyInp) qtyInp.addEventListener("input", syncOrderPreview);
+      if (grossInp) grossInp.addEventListener("input", syncOrderPreview);
+
+      var geoBtn = document.getElementById("mGeocodeBtn");
+      if (geoBtn && MAP) {
+        geoBtn.addEventListener("click", function () {
+          var q = stopInp.value.trim();
+          if (!q) { pushToast("請先輸入地址或地標"); return; }
+          pushToast("正在定位「" + q + "」…");
+          MAP.searchPlace(q, BASE.stopCoords).then(function (found) {
+            if (!found) { pushToast("查無此地址，請加上縣市區再試"); return; }
+            stopInp.value = found.name;
+            state.modal.draft.stop = found.name;
+            state.modal.draft.lat = found.lat;
+            state.modal.draft.lng = found.lng;
+            var est = MAP.estimateRoadKm(state.depotCoords, { lat: found.lat, lng: found.lng });
+            kmInp.value = est.toFixed(1);
+            state.modal.draft.direct_km = est.toFixed(1);
+            syncOrderPreview();
+            pushToast("已定位「" + found.name + "」，估計直送距 " + est.toFixed(1) + " km");
+          });
+        });
+      }
+
+      var switchSkuBtn = document.getElementById("mSwitchToSkuBtn");
+      if (switchSkuBtn) {
+        switchSkuBtn.addEventListener("click", function () {
+          syncOrderPreview();
+          openAddSkuModal({
+            editOrderId: state.modal.editOrderId,
+            draft: Object.assign({}, state.modal.draft)
+          });
+        });
+      }
+
+      var orderForm = document.getElementById("orderModalForm");
+      if (orderForm) {
+        orderForm.addEventListener("submit", function (ev) {
+          ev.preventDefault();
+          syncOrderPreview();
+          var d = state.modal.draft;
+          var stopName = d.stop.trim();
+          var sku = getSkuById(d.skuId) || state.skus[0];
+          var m = computeSkuOrderMetrics(sku, d.qty);
+          var km = Math.max(0.5, parseFloat(d.direct_km) || 12);
+          var hasCustomGross = d.customGross !== "" && Number.isFinite(parseFloat(d.customGross));
+          var finalGross = hasCustomGross ? Math.max(0, Math.round(parseFloat(d.customGross))) : m.gross;
+          var knownCoord = BASE.stopCoords && BASE.stopCoords[stopName];
+          var lat = isFinite(d.lat) ? d.lat : (knownCoord ? knownCoord.lat : (25.03 + (Math.random() - 0.5) * 0.08));
+          var lng = isFinite(d.lng) ? d.lng : (knownCoord ? knownCoord.lng : (121.55 + (Math.random() - 0.5) * 0.12));
+
+          if (state.modal.editOrderId) {
+            var eid = state.modal.editOrderId;
+            state.orders.forEach(function (o) {
+              if (o.id !== eid) return;
+              o.stop = stopName;
+              o.skuId = sku.id;
+              o.item = sku.name;
+              o.unitLabel = sku.unitLabel;
+              o.unitWeightKg = sku.unitWeightKg;
+              o.unitVolCbm = m.unitVolCbm;
+              o.lengthCm = sku.lengthCm;
+              o.widthCm = sku.widthCm;
+              o.heightCm = sku.heightCm;
+              o.unitPrice = sku.unitPrice;
+              o.qty = m.qty;
+              o.w_kg = m.w_kg;
+              o.vol = m.vol;
+              o.salesAmount = m.salesAmount;
+              o.direct_km = km;
+              o.gross = finalGross;
+              o.grossOverride = hasCustomGross;
+              o.lat = lat;
+              o.lng = lng;
+              delete o.leg_km_override;
+            });
+            state.modal = null;
+            state.routeGeometry = null;
+            render();
+            pushToast("已更新訂單 " + eid + " 並重新試算");
+          } else {
+            var newId = nextOrderId();
+            state.orders.push({
+              id: newId,
+              skuId: sku.id,
+              stop: stopName,
+              district: "",
+              seq: state.orders.length + 1,
+              selected: true,
+              lat: lat,
+              lng: lng,
+              item: sku.name,
+              qty: m.qty,
+              unitLabel: sku.unitLabel,
+              unitPrice: sku.unitPrice,
+              unitWeightKg: sku.unitWeightKg,
+              unitVolCbm: m.unitVolCbm,
+              lengthCm: sku.lengthCm,
+              widthCm: sku.widthCm,
+              heightCm: sku.heightCm,
+              salesAmount: m.salesAmount,
+              w_kg: m.w_kg,
+              vol: m.vol,
+              direct_km: km,
+              gross: finalGross,
+              grossOverride: hasCustomGross
+            });
+            state.modal = null;
+            state.routeGeometry = null;
+            render();
+            pushToast("已新增訂單 " + newId + "（" + stopName + "）並自動最佳化");
+          }
+        });
+      }
+    }
+
+    if (state.modal && state.modal.type === "addSku") {
+      var nInp = document.getElementById("mSkuName");
+      var uInp = document.getElementById("mSkuUnit");
+      var wInp = document.getElementById("mSkuWeight");
+      var pInp = document.getElementById("mSkuPrice");
+      var lInp = document.getElementById("mSkuL");
+      var wiInp = document.getElementById("mSkuW");
+      var hInp = document.getElementById("mSkuH");
+
+      function syncSkuPreview() {
+        var sd = state.modal.draft;
+        sd.name = nInp.value;
+        sd.unitLabel = uInp.value;
+        sd.unitWeightKg = wInp.value;
+        sd.unitPrice = pInp.value;
+        sd.lengthCm = lInp.value;
+        sd.widthCm = wiInp.value;
+        sd.heightCm = hInp.value;
+        var vol = Math.max(0.001, round3(((parseFloat(sd.lengthCm) || 0) * (parseFloat(sd.widthCm) || 0) * (parseFloat(sd.heightCm) || 0)) / 1000000));
+        var cw = CALC.computeChargeableWeight(parseFloat(sd.unitWeightKg) || 0, vol, state.weightStandard);
+        var gross = Math.round((parseFloat(sd.unitPrice) || 0) * BASE.grossMarginRate);
+        var eVol = document.getElementById("spvVol");
+        var eVolW = document.getElementById("spvVolW");
+        var eCw = document.getElementById("spvCw");
+        var eGross = document.getElementById("spvGross");
+        if (eVol) eVol.textContent = vol.toFixed(3) + " m³";
+        if (eVolW) eVolW.textContent = fmt1(cw.vol_w_kg) + " kg";
+        if (eCw) eCw.textContent = fmt1(cw.cw_kg) + " kg";
+        if (eGross) eGross.textContent = "$" + fmt0(gross);
+      }
+
+      [nInp, uInp, wInp, pInp, lInp, wiInp, hInp].forEach(function (el) {
+        if (el) el.addEventListener("input", syncSkuPreview);
+      });
+
+      var skuForm = document.getElementById("skuModalForm");
+      if (skuForm) {
+        skuForm.addEventListener("submit", function (ev) {
+          ev.preventDefault();
+          syncSkuPreview();
+          var sd = state.modal.draft;
+          var l = Math.max(1, parseFloat(sd.lengthCm) || 40);
+          var w = Math.max(1, parseFloat(sd.widthCm) || 30);
+          var h = Math.max(1, parseFloat(sd.heightCm) || 30);
+          var vol = Math.max(0.001, round3((l * w * h) / 1000000));
+          var newSku = {
+            id: "sku-custom-" + (state.skus.length + 1),
+            name: sd.name.trim(),
+            unitLabel: sd.unitLabel.trim() || "箱",
+            unitWeightKg: Math.max(0.1, parseFloat(sd.unitWeightKg) || 1),
+            lengthCm: l,
+            widthCm: w,
+            heightCm: h,
+            unitVolCbm: vol,
+            unitPrice: Math.max(1, parseFloat(sd.unitPrice) || 100),
+            builtin: false
+          };
+          state.skus.push(newSku);
+          if (state.modal.returnToOrderDraft) {
+            var nextDraft = Object.assign({}, state.modal.returnToOrderDraft.draft, { skuId: newSku.id });
+            state.modal = {
+              type: "addOrder",
+              editOrderId: state.modal.returnToOrderDraft.editOrderId || null,
+              draft: nextDraft
+            };
+          } else {
+            state.modal = null;
+          }
+          render();
+          pushToast("已建立新品項「" + newSku.name + "」並加入規格庫");
+        });
+      }
+    }
+  }
+
+  // Global outside-click & Escape handlers
   document.addEventListener("click", function () {
     if (state.csvMenuOpen) {
       state.csvMenuOpen = false;
@@ -1626,12 +2516,19 @@
     }
   });
   document.addEventListener("keydown", function (ev) {
-    if (ev.key === "Escape" && state.csvMenuOpen) {
-      state.csvMenuOpen = false;
-      var pop = document.getElementById("csvPopover");
-      var btn = document.getElementById("csvMenuBtn");
-      if (pop) pop.classList.remove("is-open");
-      if (btn) btn.setAttribute("aria-expanded", "false");
+    if (ev.key === "Escape") {
+      if (state.modal) {
+        state.modal = null;
+        render();
+        return;
+      }
+      if (state.csvMenuOpen) {
+        state.csvMenuOpen = false;
+        var pop = document.getElementById("csvPopover");
+        var btn = document.getElementById("csvMenuBtn");
+        if (pop) pop.classList.remove("is-open");
+        if (btn) btn.setAttribute("aria-expanded", "false");
+      }
     }
   });
 
