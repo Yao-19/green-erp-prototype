@@ -1,14 +1,18 @@
 /* ==========================================================================
    Green ERP Single Source of Truth Data Module (Verified Public Data Edition)
-   - Gross Margin Rate: Tehmag Foods (1264) FY2024 Consolidated Gross Margin = 32.36%
-     (FY2024 Revenue NT$ 6.806B, Gross Profit NT$ 2.203B; Q1 32.40%, Q2 32.29%, Q3 32.06%, Q4 32.68%)
+   - Carbon Standards (Primary): ISO 14083:2023 WTW
+     * DEFRA 2024 All HGVs Average WTW: 0.12715 kgCO2e/tkm (TTW 0.10356 + WTT 0.02359)
+     * GLEC Framework v3.0 Road Mix WTW: 0.101 kgCO2e/tkm
+     * GLEC v3.0 Hub-and-Spoke LTL Network Multiplier: 1.60x
+   - Enterprise Benchmark: Tehmag Foods (1264) FY2025 (114 年度) Consolidated Financials
+     (FY2025 Revenue ~NT$ 6.780B, Gross Margin = 32.21%, Selling Expense ~NT$ 5.69B / 8.40%;
+      2025 Sustainability Report: 17,572 annual clients, ~10,000 monthly, ~50 fleet trucks)
    - Order Specs: Real Taiwanese bakery wholesale items, box weights/volumes & prices
-     Gross Profit = Unit Wholesale Price * Qty * 32.36%
-   - Freight Benchmarks:
+     Gross Profit (Add-on Reference) = Unit Wholesale Price * Qty * 32.21%
+   - Freight Benchmarks (Add-on Business Reference):
      * Self: CPC Super Diesel ~NT$ 29.9/L / 7.5 km/L (~NT$ 4/km fuel + NT$ 8/km maint/depr = NT$ 12/km) + NT$ 1,800 dispatch fixed
      * Outsource Charter: Lalamove TW 3.49T base/km & Taipei multi-stop charter benchmark (NT$ 3,600 override)
      * Outsource LTL: Kerry TJ / HCT volumetric-vs-weight ("1 才 = 10 kg") formula structure
-   - Carbon Standards: ISO 14083:2023 WTW (DEFRA 2024: 0.12715 / GLEC v3.0: 0.101 kgCO2e/tkm)
    - Coordinates (WGS84) & 7x7 Google Maps Road Distance Matrix for Interactive Map Picker
    ========================================================================== */
 (function (global) {
@@ -17,8 +21,8 @@
   var data = {
     company: "德麥食品股份有限公司",
     stockCode: "1264",
-    grossMarginRate: 0.3236,
-    grossMarginSource: "德麥食品 (1264) 113 年度合併財報營業毛利率 32.36%（全年營收 68.06 億／毛利 22.03 億）",
+    grossMarginRate: 0.3221,
+    grossMarginSource: "德麥食品 (1264) 114 年度（2025）合併財報營業毛利率 32.21%（年營收 67.80 億、推銷費用約 5.69 億／8.40%；2025 永續報告書揭露約 50 台車隊服務 17,572 家客戶）",
     depot: "五股倉",
     depotAddress: "新北市五股區五權五路 31 號（德麥五股倉）",
     depotCoords: { lat: 25.0672, lng: 121.4526 },
@@ -26,29 +30,29 @@
     defaultCarbonStandard: "defra_2024",
     dataSources: [
       {
-        category: "企業毛利率基準",
-        detail: "德麥食品 (1264) 113 年合併財報營業毛利率 32.36%（Q1 32.40% / Q2 32.29% / Q3 32.06% / Q4 32.68%）",
-        usage: "單筆原毛利 ＝ 台灣批發參考價 × 數量 × 32.36%"
+        category: "國際碳排標準與轉運係數（核心）",
+        detail: "ISO 14083:2023 WTW 方法學；UK DESNZ / DEFRA (2024) All HGVs WTW 0.12715 kgCO2e/tkm（TTW 0.10356 + WTT 0.02359）；GLEC Framework v3.0 0.101 kgCO2e/tkm；委外零擔經集貨→轉運站→幹線→配站多段轉運依 GLEC v3.0 採 ×1.60 網路係數",
+        usage: "物理實重逐段卸貨碳排核算、三方案減碳比對、單位產品配送碳足跡（kgCO2e/件）與 ISO 14083 訂單憑證"
       },
       {
-        category: "品項規格與批發價",
+        category: "個案企業 2025 財報與永續基準",
+        detail: "德麥食品 (1264) 114 年度（2025）合併財報：全年營收約 67.80 億、營業毛利率 32.21%、推銷費用約 5.69 億（佔營收 8.40%）；2025 永續報告書揭露年交易客戶 17,572 家、月均約 10,000 家、自有車隊約 50 台",
+        usage: "對應個案真實配送情境，並作為附加毛利回寫參考（原毛利 ＝ 台灣批發價 × 數量 × 32.21%）"
+      },
+      {
+        category: "品項規格與批發基準",
         detail: "國產高筋麵粉 25kg/袋 (~$650)、日本進口蛋糕粉 25kg/袋 (~$1,850)、法國愛樂薇奶油 10kg/箱 (~$3,400)、8吋透明蓋蛋糕盒 100入/箱 (~$1,800, 0.22 m³)、6吋瓦楞蛋糕紙盒 100入/箱 (~$1,250, 0.25 m³)",
-        usage: "依真實外箱尺寸與重量建立 6 筆大台北混載示範訂單"
+        usage: "以單位重×數量自動計算活動數據（免司機補登），並支援細算各產品單件配送碳足跡"
       },
       {
-        category: "自送與外包費率",
+        category: "道路距離與互動地圖",
+        detail: "預設 7×7 站點採 Google Maps 道路實測；手動輸入或搜尋新地點時，自動呼叫 OSRM 真實道路導航 API（離線自動降級為 Haversine × 1.30 估算）",
+        usage: "即時連動逐段里程、回程里程、全車碳排與附加運費"
+      },
+      {
+        category: "附加參考：自送與外包費率",
         detail: "中油超級柴油牌價 ~29.9 元/L ÷ 3.5T 實測油耗 7.5 km/L（油資 4 元 + 保養折舊 8 元 = 12 元/km，出車固定 1,800 元）；Lalamove 3.49T 公開費率與多點包車 3,600 元；嘉里大榮／新竹物流 1 才 = 10 kg 計費重邏輯",
-        usage: "痛點 1 三方比價預設參數（企業導入可覆寫自家合約價）"
-      },
-      {
-        category: "道路距離與地圖",
-        detail: "預設 7×7 站點採 Google Maps 道路實測；於地圖手動點選或拖曳新地點時，自動呼叫 OSRM 真實道路導航 API（離線自動降級為 Haversine × 1.30 估算）",
-        usage: "即時連動直送距、逐段里程、回程里程與全站運費碳排"
-      },
-      {
-        category: "國際碳排係數",
-        detail: "UK DESNZ / DEFRA (2024) All HGVs WTW 0.12715 kgCO2e/tkm（TTW 0.10356 + WTT 0.02359）；GLEC Framework v3.0 0.101 kgCO2e/tkm（ISO 14083:2023）",
-        usage: "物理實重逐段卸貨碳排核算與訂單級憑證"
+        usage: "附加運費比價與毛利侵蝕提醒（企業導入可覆寫自家合約價）"
       }
     ],
     weightStandards: {
@@ -212,52 +216,52 @@
         lat: 25.0143, lng: 121.4638,
         item: "國產高筋麵粉 (25kg/袋)", qty: 12, unitLabel: "袋", unitPrice: 650, salesAmount: 7800,
         unitWeightKg: 25, unitVolCbm: 0.04, lengthCm: 50, widthCm: 40, heightCm: 20,
-        w_kg: 300, vol: 0.48, direct_km: 6.9, gross: 2524, grossOverride: false
+        w_kg: 300, vol: 0.48, direct_km: 6.9, gross: 2512, grossOverride: false
       },
       {
         id: "A", skuId: "sku-flour-tw", stop: "台北車站", district: "臺北市中正區", seq: 2, selected: true,
         lat: 25.0478, lng: 121.5170,
         item: "國產高筋麵粉 (25kg/袋)", qty: 16, unitLabel: "袋", unitPrice: 650, salesAmount: 10400,
         unitWeightKg: 25, unitVolCbm: 0.04, lengthCm: 50, widthCm: 40, heightCm: 20,
-        w_kg: 400, vol: 0.64, direct_km: 7.3, gross: 3365, grossOverride: false
+        w_kg: 400, vol: 0.64, direct_km: 7.3, gross: 3350, grossOverride: false
       },
       {
         id: "C", skuId: "sku-cake-jp", stop: "台北101", district: "臺北市信義區", seq: 3, selected: true,
         lat: 25.0339, lng: 121.5645,
         item: "日本進口蛋糕粉 (25kg/袋)", qty: 5, unitLabel: "袋", unitPrice: 1850, salesAmount: 9250,
         unitWeightKg: 25, unitVolCbm: 0.04, lengthCm: 50, widthCm: 40, heightCm: 20,
-        w_kg: 125, vol: 0.20, direct_km: 21.2, gross: 2993, grossOverride: false
+        w_kg: 125, vol: 0.20, direct_km: 21.2, gross: 2979, grossOverride: false
       },
       {
         id: "D", skuId: "sku-butter-fr", stop: "南港車站", district: "臺北市南港區", seq: 4, selected: true,
         lat: 25.0531, lng: 121.6070,
         item: "法國愛樂薇奶油 (10kg/箱)", qty: 3, unitLabel: "箱", unitPrice: 3400, salesAmount: 10200,
         unitWeightKg: 10, unitVolCbm: 0.02, lengthCm: 40, widthCm: 25, heightCm: 20,
-        w_kg: 30, vol: 0.06, direct_km: 24.2, gross: 3301, grossOverride: false
+        w_kg: 30, vol: 0.06, direct_km: 24.2, gross: 3285, grossOverride: false
       },
       {
         id: "E", skuId: "sku-box-8", stop: "汐止車站", district: "新北市汐止區", seq: 5, selected: true,
         lat: 25.0681, lng: 121.6615,
         item: "8吋透明蓋蛋糕盒 (100入/箱)", qty: 2, unitLabel: "箱", unitPrice: 1800, salesAmount: 3600,
         unitWeightKg: 8, unitVolCbm: 0.22, lengthCm: 61, widthCm: 60, heightCm: 60,
-        w_kg: 16, vol: 0.44, direct_km: 26.6, gross: 1165, grossOverride: false
+        w_kg: 16, vol: 0.44, direct_km: 26.6, gross: 1160, grossOverride: false
       },
       {
         id: "F", skuId: "sku-box-6", stop: "基隆車站", district: "基隆市仁愛區", seq: 6, selected: true,
         lat: 25.1317, lng: 121.7393,
         item: "6吋瓦楞蛋糕紙盒 (100入/箱)", qty: 1, unitLabel: "箱", unitPrice: 1250, salesAmount: 1250,
         unitWeightKg: 11, unitVolCbm: 0.25, lengthCm: 65, widthCm: 64, heightCm: 60,
-        w_kg: 11, vol: 0.25, direct_km: 37.2, gross: 405, grossOverride: false
+        w_kg: 11, vol: 0.25, direct_km: 37.2, gross: 403, grossOverride: false
       }
     ],
     sampleCsv: [
       "訂單,目的地,配送順序,重量(kg),材積(CBM),直送距離(km),原毛利(元)",
-      "B,板橋車站,1,300,0.48,6.9,2524",
-      "A,台北車站,2,400,0.64,7.3,3365",
-      "C,台北101,3,125,0.20,21.2,2993",
-      "D,南港車站,4,30,0.06,24.2,3301",
-      "E,汐止車站,5,16,0.44,26.6,1165",
-      "F,基隆車站,6,11,0.25,37.2,405"
+      "B,板橋車站,1,300,0.48,6.9,2512",
+      "A,台北車站,2,400,0.64,7.3,3350",
+      "C,台北101,3,125,0.20,21.2,2979",
+      "D,南港車站,4,30,0.06,24.2,3285",
+      "E,汐止車站,5,16,0.44,26.6,1160",
+      "F,基隆車站,6,11,0.25,37.2,403"
     ].join("\n"),
     invalidCsv: "訂單,目的地,重量(kg)\nA,台北車站,-500\nB,板橋車站,0"
   };

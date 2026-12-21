@@ -60,6 +60,11 @@
     })
   });
 
+  // GLEC Framework v3.0 / ISO 14083: 委外零擔經集貨→轉運站→幹線→配站多段轉運，單位噸公里碳排強度高於直達專車
+  var LTL_CARBON_FACTOR = 1.60;
+  // Carbon-First + Cost-Aware 最佳化權重（每減 1 kgCO2e 相當於 NT$ 500 影子碳價，兼顧減碳優先與避免極端空車繞遠路）
+  var CARBON_SHADOW_PRICE_NTD = 500;
+
   var DEFAULT_PRICING = Object.freeze({
     self: Object.freeze({
       dispatchFixedFee: 1800,
@@ -261,15 +266,35 @@
   }
 
   /**
-   * 痛點 1：三方比價（自己送貨[固定含回程] vs. 外包逐單零擔 vs. 外包整趟包車）
+   * 痛點 1：三方案減碳優先與附加運費比對（自己送貨[含回程併車] vs. 外包整趟包車 vs. 外包逐單零擔）
    */
-  function compareDeliveryModes(enrichedOrders, routeInfo, pricingConfig) {
+  function compareDeliveryModes(enrichedOrders, routeInfo, pricingConfig, carbonEf) {
     var cfg = mergePricing(pricingConfig);
+    var ef = isFiniteNumber(carbonEf) && carbonEf > 0 ? carbonEf : CARBON_STANDARDS.defra_2024.ef;
+
+    // 計算併車逐段卸貨總噸公里與總碳排（自送 Scope 1 與包車 Scope 3 共用同一路徑之物理實重碳排）
+    var unloadedSet = {};
+    var consTkm = 0;
+    for (var legIdx = 0; legIdx < routeInfo.legs.length; legIdx++) {
+      var lg = routeInfo.legs[legIdx];
+      var onboardW = 0;
+      for (var oi = 0; oi < enrichedOrders.length; oi++) {
+        if (!unloadedSet[enrichedOrders[oi].id]) {
+          onboardW += enrichedOrders[oi].w_kg;
+        }
+      }
+      consTkm += (onboardW / 1000) * lg.leg_km;
+      for (var ui = 0; ui < lg.unloadOrderIds.length; ui++) {
+        unloadedSet[lg.unloadOrderIds[ui]] = true;
+      }
+    }
+    var consolidatedCo2e = consTkm * ef;
 
     // 1. 自己送貨（固定含回程里程）
     var selfCost = cfg.self.dispatchFixedFee + cfg.self.perKmRate * routeInfo.roundtrip_km;
 
-    // 2. 外包逐單零擔（合約費率公式 + 逐單實報價覆寫）
+    // 2. 外包逐單零擔（合約費率公式 + 逐單實報價覆寫 + GLEC v3.0 轉運網路碳排係數 1.60x）
+    var ltlTkm = 0;
     var ltlBreakdown = enrichedOrders.map(function (o) {
       var hasOverride = isFiniteNumber(o.ltlQuoteOverride) && o.ltlQuoteOverride >= 0;
       var cost = hasOverride
@@ -277,14 +302,18 @@
         : (cfg.outsource_ltl.baseFee +
            Math.max(0, o.cw_kg - cfg.outsource_ltl.baseKg) * cfg.outsource_ltl.perKg +
            o.cw_kg * o.direct_km * cfg.outsource_ltl.perKgKm);
+      var tkm = (o.w_kg / 1000) * o.direct_km;
+      ltlTkm += tkm;
       return {
         id: o.id,
         stop: o.stop,
         cost: cost,
+        co2e: tkm * ef * LTL_CARBON_FACTOR,
         isOverride: hasOverride
       };
     });
     var ltlCost = ltlBreakdown.reduce(function (acc, item) { return acc + item.cost; }, 0);
+    var ltlCo2e = ltlTkm * ef * LTL_CARBON_FACTOR;
 
     // 3. 外包整趟包車（實報價覆寫 + 起跳里程估算）
     var hasCharterOverride = isFiniteNumber(cfg.outsource_charter.quoteOverride) && cfg.outsource_charter.quoteOverride >= 0;
@@ -293,22 +322,34 @@
       : (cfg.outsource_charter.baseFee + cfg.outsource_charter.perKm * routeInfo.tour_km);
 
     var modes = [
-      { mode: "self", label: "自己送貨（含回程併車）", totalCost: selfCost, isConsolidated: true },
-      { mode: "outsource_charter", label: "外包整趟包車", totalCost: charterCost, isConsolidated: true },
-      { mode: "outsource_ltl", label: "外包逐單零擔", totalCost: ltlCost, isConsolidated: false }
+      { mode: "self", label: "自己送貨（含回程併車）", totalCost: selfCost, totalCo2e: consolidatedCo2e, scopeLabel: "Scope 1 自營車隊", isConsolidated: true },
+      { mode: "outsource_charter", label: "外包整趟包車", totalCost: charterCost, totalCo2e: consolidatedCo2e, scopeLabel: "Scope 3 委外包車", isConsolidated: true },
+      { mode: "outsource_ltl", label: "外包逐單零擔", totalCost: ltlCost, totalCo2e: ltlCo2e, scopeLabel: "Scope 3 轉運網路", isConsolidated: false }
     ];
     var ranked = modes.slice().sort(function (a, b) { return a.totalCost - b.totalCost; });
+    var rankedByCarbon = modes.slice().sort(function (a, b) {
+      if (Math.abs(a.totalCo2e - b.totalCo2e) > 1e-4) return a.totalCo2e - b.totalCo2e;
+      return a.totalCost - b.totalCost;
+    });
     var cheapest = ranked[0];
+    var lowestCarbon = rankedByCarbon[0];
 
     return {
       cheapestMode: cheapest.mode,
       cheapestLabel: cheapest.label,
       cheapestCost: cheapest.totalCost,
+      lowestCo2Mode: lowestCarbon.mode,
+      lowestCo2Label: lowestCarbon.label,
+      lowestCo2: lowestCarbon.totalCo2e,
       rankedModes: ranked,
+      rankedByCarbon: rankedByCarbon,
+      ltlCarbonFactor: LTL_CARBON_FACTOR,
       self: {
         mode: "self",
         label: "自己送貨（含回程併車）",
         totalCost: selfCost,
+        totalCo2e: consolidatedCo2e,
+        scopeLabel: "Scope 1 自營車隊",
         dispatchFixedFee: cfg.self.dispatchFixedFee,
         perKmRate: cfg.self.perKmRate,
         billedKm: routeInfo.roundtrip_km,
@@ -318,6 +359,9 @@
         mode: "outsource_ltl",
         label: "外包逐單零擔",
         totalCost: ltlCost,
+        totalCo2e: ltlCo2e,
+        scopeLabel: "Scope 3 轉運網路",
+        carbonFactor: LTL_CARBON_FACTOR,
         breakdown: ltlBreakdown,
         pricing: cfg.outsource_ltl
       },
@@ -325,13 +369,17 @@
         mode: "outsource_charter",
         label: "外包整趟包車",
         totalCost: charterCost,
+        totalCo2e: consolidatedCo2e,
+        scopeLabel: "Scope 3 委外包車",
         isOverride: hasCharterOverride,
         pricing: cfg.outsource_charter
       },
       savingsVsCharter: charterCost - selfCost,
       savingsPctVsCharter: charterCost > 0 ? (charterCost - selfCost) / charterCost : 0,
       savingsVsLtl: ltlCost - selfCost,
-      savingsPctVsLtl: ltlCost > 0 ? (ltlCost - selfCost) / ltlCost : 0
+      savingsPctVsLtl: ltlCost > 0 ? (ltlCost - selfCost) / ltlCost : 0,
+      co2SavedVsLtl: ltlCo2e - consolidatedCo2e,
+      co2SavedPctVsLtl: ltlCo2e > 0 ? (ltlCo2e - consolidatedCo2e) / ltlCo2e : 0
     };
   }
 
@@ -379,8 +427,9 @@
     // 2. 拆解人工併單巡迴路段
     var routeInfo = resolveRouteLegs(enriched, params.depot || "五股倉", params.distanceMatrix);
 
-    // 3. 痛點 1：三方比價
-    var comparison = compareDeliveryModes(enriched, routeInfo, params.pricing);
+    // 3. 痛點 1：三方案減碳優先與附加運費比對
+    var ef = carbonStd.ef;
+    var comparison = compareDeliveryModes(enriched, routeInfo, params.pricing, ef);
     var ltlCostMap = {};
     comparison.outsource_ltl.breakdown.forEach(function (item) {
       ltlCostMap[item.id] = item.cost;
@@ -401,13 +450,13 @@
     }
 
     var totalCost = activeMode === "hybrid" ? 0 : comparison[activeMode].totalCost;
-    var ef = carbonStd.ef;
 
     // 4. 依選定配送模式計算各段動態載重、逐段分攤運費與物理實重碳排
     var byId = {};
     enriched.forEach(function (o) {
       o.ltlCost = ltlCostMap[o.id];
       o.deliveryChannel = activeMode === "outsource_ltl" ? "outsource_ltl" : (ltlSplitSet[o.id] ? "outsource_ltl" : activeMode);
+      o.ltlCarbonFactor = o.deliveryChannel === "outsource_ltl" ? LTL_CARBON_FACTOR : 1;
       byId[o.id] = o;
     });
 
@@ -420,7 +469,7 @@
       enriched.forEach(function (o) {
         o.allocatedCost = o.ltlCost;
         var tkm = (o.w_kg / 1000) * o.direct_km;
-        o.co2e = tkm * ef;
+        o.co2e = tkm * ef * LTL_CARBON_FACTOR;
         o.cum_km = o.direct_km;
         total_tkm += tkm;
         total_co2e += o.co2e;
@@ -430,7 +479,7 @@
       var consOrders = enriched.filter(function (o) { return !ltlSplitSet[o.id]; });
       var subRoute = resolveRouteLegs(consOrders, params.depot || "五股倉", params.distanceMatrix);
       routeInfo = subRoute;
-      var subComp = compareDeliveryModes(consOrders, subRoute, params.pricing);
+      var subComp = compareDeliveryModes(consOrders, subRoute, params.pricing, ef);
       var consMode = subComp.self.totalCost <= subComp.outsource_charter.totalCost ? "self" : "outsource_charter";
       var consCost = subComp[consMode].totalCost;
       var ltlSum = ltlOrders.reduce(function (acc, o) { return acc + o.ltlCost; }, 0);
@@ -439,9 +488,10 @@
 
       ltlOrders.forEach(function (o) {
         o.deliveryChannel = "outsource_ltl";
+        o.ltlCarbonFactor = LTL_CARBON_FACTOR;
         o.allocatedCost = o.ltlCost;
         var tkm = (o.w_kg / 1000) * o.direct_km;
-        o.co2e = tkm * ef;
+        o.co2e = tkm * ef * LTL_CARBON_FACTOR;
         o.cum_km = o.direct_km;
         total_tkm += tkm;
         total_co2e += o.co2e;
@@ -542,7 +592,12 @@
     var orderResults = enriched.map(function (o) {
       var netProfit = o.gross - o.allocatedCost;
       var isLoss = netProfit < 0;
+      var qtyNum = isFiniteNumber(o.qty) && o.qty > 0 ? o.qty : 1;
+      var unitCo2e = o.co2e / qtyNum;
       return Object.assign({}, o, {
+        qtyNum: qtyNum,
+        unitLabel: o.unitLabel || "件",
+        unitCo2e: unitCo2e,
         cw_pct: total_cw_kg > 0 ? o.cw_kg / total_cw_kg : 0,
         w_pct: total_w_kg > 0 ? o.w_kg / total_w_kg : 0,
         netProfit: netProfit,
@@ -555,6 +610,8 @@
     var sumAllocCost = orderResults.reduce(function (a, o) { return a + o.allocatedCost; }, 0);
     var sumNet = orderResults.reduce(function (a, o) { return a + o.netProfit; }, 0);
     var sumCo2 = orderResults.reduce(function (a, o) { return a + o.co2e; }, 0);
+    var totalQty = orderResults.reduce(function (a, o) { return a + o.qtyNum; }, 0);
+    var avgUnitCo2e = totalQty > 0 ? total_co2e / totalQty : 0;
     var lossOrders = orderResults.filter(function (o) { return o.isLoss; });
     var hiddenLossSum = lossOrders.reduce(function (a, o) { return a + Math.abs(o.netProfit); }, 0);
 
@@ -583,6 +640,8 @@
         total_net: total_gross - totalCost,
         total_tkm: total_tkm,
         total_co2e: total_co2e,
+        totalQty: totalQty,
+        avgUnitCo2e: avgUnitCo2e,
         tour_km: routeInfo.tour_km,
         return_km: routeInfo.return_km,
         roundtrip_km: routeInfo.roundtrip_km,
@@ -721,27 +780,37 @@
   function solveBestRouteOrder(subset, depotName, mat) {
     if (subset.length <= 1) return subset.slice();
 
+    // 減碳優先：評估逐段卸貨總噸公里 (tkm) 與總往返里程 (roundtrip)
+    // 優先先卸重貨、減少重貨隨車空跑里程，再以總里程最小化決勝
     function evalOrder(arr) {
       var prev = depotName;
       var tour = 0;
+      var tkm = 0;
+      var remW = 0;
+      for (var w = 0; w < arr.length; w++) remW += (arr[w].w_kg || 0);
       for (var i = 0; i < arr.length; i++) {
-        tour += mat[prev][arr[i].stop];
+        var legKm = mat[prev][arr[i].stop];
+        tour += legKm;
+        tkm += (remW / 1000) * legKm;
+        remW -= (arr[i].w_kg || 0);
         prev = arr[i].stop;
       }
       var ret = mat[prev][depotName];
-      return { tour: tour, roundtrip: tour + ret };
+      return { tour: tour, roundtrip: tour + ret, tkm: tkm };
     }
 
-    // Exact exhaustive TSP for N <= 7 (at most 5040 permutations — < 3ms)
+    // Exact exhaustive search for N <= 7 (at most 5040 permutations — < 3ms)
     if (subset.length <= 7) {
       var best = null;
+      var bestTkm = Infinity;
       var bestRt = Infinity;
       var used = new Array(subset.length).fill(false);
       var cur = [];
       function dfs() {
         if (cur.length === subset.length) {
           var ev = evalOrder(cur);
-          if (ev.roundtrip < bestRt - 1e-6) {
+          if (ev.tkm < bestTkm - 1e-4 || (Math.abs(ev.tkm - bestTkm) <= 1e-4 && ev.roundtrip < bestRt - 1e-4)) {
+            bestTkm = ev.tkm;
             bestRt = ev.roundtrip;
             best = cur.slice();
           }
@@ -760,16 +829,17 @@
       return best || subset.slice();
     }
 
-    // Nearest-neighbor + 2-opt fallback for N > 7
+    // Heavy-weighted nearest-neighbor + 2-opt fallback for N > 7
     var rem = subset.slice();
     var route = [];
     var curStop = depotName;
     while (rem.length) {
       var bestIdx = 0;
-      var bestD = Infinity;
+      var bestScore = Infinity;
       for (var k = 0; k < rem.length; k++) {
         var d = mat[curStop][rem[k].stop];
-        if (d < bestD) { bestD = d; bestIdx = k; }
+        var sc = d / Math.max(10, rem[k].w_kg || 10);
+        if (sc < bestScore) { bestScore = sc; bestIdx = k; }
       }
       var picked = rem.splice(bestIdx, 1)[0];
       route.push(picked);
@@ -778,11 +848,12 @@
     var improved = true;
     while (improved) {
       improved = false;
-      var baseRt = evalOrder(route).roundtrip;
+      var baseEv = evalOrder(route);
       for (var a = 0; a < route.length - 1; a++) {
         for (var b = a + 1; b < route.length; b++) {
           var cand = route.slice(0, a).concat(route.slice(a, b + 1).reverse(), route.slice(b + 1));
-          if (evalOrder(cand).roundtrip < baseRt - 1e-6) {
+          var candEv = evalOrder(cand);
+          if (candEv.tkm < baseEv.tkm - 1e-4 || (Math.abs(candEv.tkm - baseEv.tkm) <= 1e-4 && candEv.roundtrip < baseEv.roundtrip - 1e-4)) {
             route = cand;
             improved = true;
             break;
@@ -795,7 +866,8 @@
   }
 
   /**
-   * 智慧路線排序與混合分流最佳化（極大化總淨利、極小化虧損單與虧損額）
+   * 減碳優先＋兼顧成本之智慧路線與分流最佳化 (Carbon-First + Cost-Aware)
+   * 先以低噸公里順序最小化 WTW 總碳排，再結合影子碳價與總運費平衡極端偏遠空車繞行
    */
   function optimizeTripPlan(params) {
     var activeOrders = (params.orders || []).filter(function (o) { return o.selected !== false; });
@@ -842,8 +914,7 @@
         ltlOrderIds: ltlIds
       });
 
-      // Also check reverse order of TSP if N >= 2 & consolidated: reverse tour has identical/near-identical distance
-      // but unloading remote bulky orders FIRST can eliminate hidden losses!
+      // Carbon-First: only consider reverse order if it achieves equal/lower CO2e AND better net profit
       if (orderedCons.length >= 2) {
         var revCons = orderedCons.slice().reverse();
         var revOrders = [];
@@ -870,17 +941,16 @@
           ltlOrderIds: ltlIds
         });
         var revBetter =
-          revRes.totals.total_net > res.totals.total_net + 0.5 ||
-          (Math.abs(revRes.totals.total_net - res.totals.total_net) <= 1.0 &&
-            (revRes.totals.hiddenLossCount < res.totals.hiddenLossCount ||
-              (revRes.totals.hiddenLossCount === res.totals.hiddenLossCount &&
-                revRes.totals.hiddenLossSum < res.totals.hiddenLossSum - 0.1)));
+          revRes.totals.total_co2e < res.totals.total_co2e - 0.005 ||
+          (Math.abs(revRes.totals.total_co2e - res.totals.total_co2e) <= 0.005 &&
+            revRes.totals.total_net > res.totals.total_net + 0.5);
         if (revBetter) {
           res = revRes;
           orderedCons = revCons;
         }
       }
 
+      var ecoScore = res.totals.total_cost + res.totals.total_co2e * CARBON_SHADOW_PRICE_NTD;
       return {
         mode: res.activeMode,
         modeLabel: res.activeModeLabel,
@@ -891,6 +961,7 @@
         totalCost: res.totals.total_cost,
         totalNet: res.totals.total_net,
         totalCo2e: res.totals.total_co2e,
+        ecoScore: ecoScore,
         tourKm: res.totals.tour_km,
         roundtripKm: res.totals.roundtrip_km,
         hiddenLossCount: res.totals.hiddenLossCount,
@@ -926,35 +997,42 @@
     }
 
     candidates.sort(function (a, b) {
-      // Primary: maximize total net profit (= minimize total cost)
+      // Carbon-First + Cost-Aware: minimize ecoScore (totalCost + totalCo2e * NT$500/kgCO2e)
+      if (Math.abs(a.ecoScore - b.ecoScore) > 1.0) return a.ecoScore - b.ecoScore;
+      // Tie-break 1: strictly lower WTW total CO2e
+      if (Math.abs(a.totalCo2e - b.totalCo2e) > 0.002) return a.totalCo2e - b.totalCo2e;
+      // Tie-break 2: higher total net profit (= lower freight cost)
       if (Math.abs(b.totalNet - a.totalNet) > 0.5) return b.totalNet - a.totalNet;
-      // Secondary: minimize number of hidden-loss orders
+      // Tie-break 3: fewer hidden losses
       if (a.hiddenLossCount !== b.hiddenLossCount) return a.hiddenLossCount - b.hiddenLossCount;
-      // Tertiary: minimize hidden loss amount
-      if (Math.abs(a.hiddenLossSum - b.hiddenLossSum) > 0.1) return a.hiddenLossSum - b.hiddenLossSum;
-      return a.totalCo2e - b.totalCo2e;
+      return a.hiddenLossSum - b.hiddenLossSum;
     });
 
     var best = candidates[0];
     var costSaved = currentRes.totals.total_cost - best.totalCost;
     var profitGain = best.totalNet - currentRes.totals.total_net;
     var lossReduced = currentRes.totals.hiddenLossSum - best.hiddenLossSum;
+    var co2Saved = currentRes.totals.total_co2e - best.totalCo2e;
+    var co2SavedPct = currentRes.totals.total_co2e > 0 ? co2Saved / currentRes.totals.total_co2e : 0;
+    var currentEco = currentRes.totals.total_cost + currentRes.totals.total_co2e * CARBON_SHADOW_PRICE_NTD;
     var isAlreadyOptimal =
-      profitGain <= 0.5 &&
-      best.hiddenLossCount >= currentRes.totals.hiddenLossCount &&
-      lossReduced <= 0.5;
+      co2Saved <= 0.005 &&
+      (currentEco - best.ecoScore) <= 1.0;
 
     return {
       current: {
         mode: currentRes.activeMode,
         totalCost: currentRes.totals.total_cost,
         totalNet: currentRes.totals.total_net,
+        totalCo2e: currentRes.totals.total_co2e,
         hiddenLossCount: currentRes.totals.hiddenLossCount,
         hiddenLossSum: currentRes.totals.hiddenLossSum,
         tourKm: currentRes.totals.tour_km,
         roundtripKm: currentRes.totals.roundtrip_km
       },
       best: best,
+      co2Saved: co2Saved,
+      co2SavedPct: co2SavedPct,
       costSaved: costSaved,
       profitGain: profitGain,
       lossReduced: lossReduced,
@@ -965,6 +1043,8 @@
   return {
     WEIGHT_STANDARDS: WEIGHT_STANDARDS,
     CARBON_STANDARDS: CARBON_STANDARDS,
+    LTL_CARBON_FACTOR: LTL_CARBON_FACTOR,
+    CARBON_SHADOW_PRICE_NTD: CARBON_SHADOW_PRICE_NTD,
     DEFAULT_PRICING: DEFAULT_PRICING,
     computeChargeableWeight: computeChargeableWeight,
     resolveRouteLegs: resolveRouteLegs,

@@ -10,13 +10,13 @@ function near(actual, expected, eps = 1e-6, msg = "") {
   assert.ok(Math.abs(actual - expected) <= eps, `${msg} expected ${expected}, got ${actual}`);
 }
 
-test("data.js 採用德麥 113 年 32.36% 真實毛利率推算基準，移除車種/溫度/環境部欄位並含 7x7 矩陣與座標", () => {
+test("data.js 採用德麥 114 年（2025）32.21% 真實毛利率推算基準，並含 7x7 矩陣與座標", () => {
   assert.equal("vehicle" in data, false);
   assert.equal("cold_chain_co2e" in data, false);
   assert.equal("capacity_cbm" in data, false);
   assert.equal("ef" in data, false);
   assert.equal("moenv" in data.carbonStandards, false);
-  assert.equal(data.grossMarginRate, 0.3236);
+  assert.equal(data.grossMarginRate, 0.3221);
   assert.equal(Object.keys(data.distanceMatrix).length, 7);
   assert.equal(data.orders.length, 6);
   data.orders.forEach((o) => {
@@ -26,7 +26,7 @@ test("data.js 採用德麥 113 年 32.36% 真實毛利率推算基準，移除�
   });
 });
 
-test("6 站真實品項基準三方比價：自送 NT$ 2,814.0 最便宜且誤差為 0", () => {
+test("6 站真實品項基準三方案比對：自送併車同時為最低碳 (1.552 kgCO2e) 與最低運費 (NT$ 2,814.0) 且誤差為 0", () => {
   const res = calc.allocateTrip({
     orders: data.orders,
     depot: data.depot,
@@ -42,13 +42,17 @@ test("6 站真實品項基準三方比價：自送 NT$ 2,814.0 最便宜且誤�
 
   near(res.comparison.self.totalCost, 2814.0, 1e-9, "selfCost");
   near(res.comparison.outsource_charter.totalCost, 3600.0, 1e-9, "charterCost");
+  near(res.comparison.self.totalCo2e, 1.5515, 0.001, "selfCo2e");
+  near(res.comparison.outsource_ltl.totalCo2e, 1.8718, 0.001, "ltlCo2e");
+  assert.equal(res.comparison.lowestCo2Mode, "self");
   assert.equal(res.comparison.cheapestMode, "self");
   assert.equal(res.activeMode, "self");
+  assert.ok(res.comparison.co2SavedVsLtl > 0.31);
   near(res.comparison.savingsVsCharter, 786.0, 1e-9);
   assert.equal(res.convergence.passed, true);
 });
 
-test("6 站逐段卸貨動態運費分攤（真實烘焙品項）：揭露遠距輕泡單 F 隱性虧損 -825.1 元", () => {
+test("6 站產品級碳足跡分攤與附加運費：正確產出單件 kgCO2e/件 並揭露 F 單附加虧損 -826.1 元", () => {
   const res = calc.allocateTrip({
     orders: data.orders,
     depot: data.depot,
@@ -66,6 +70,11 @@ test("6 站逐段卸貨動態運費分攤（真實烘焙品項）：揭露遠距
   near(byId.E.cw_kg, 146.52, 1e-6);
   near(byId.F.cw_kg, 83.25, 1e-6);
 
+  near(byId.B.co2e, 0.2632, 0.001, "B co2e");
+  near(byId.B.unitCo2e, 0.2632 / 12, 0.001, "B unitCo2e");
+  near(byId.F.co2e, 0.0650, 0.001, "F co2e");
+  near(byId.F.unitCo2e, 0.0650, 0.001, "F unitCo2e");
+
   near(byId.B.allocatedCost, 115.5, 0.2);
   near(byId.A.allocatedCost, 376.1, 0.2);
   near(byId.C.allocatedCost, 257.1, 0.2);
@@ -73,7 +82,7 @@ test("6 站逐段卸貨動態運費分攤（真實烘焙品項）：揭露遠距
   near(byId.E.allocatedCost, 736.1, 0.2);
   near(byId.F.allocatedCost, 1229.1, 0.2);
 
-  near(byId.F.netProfit, -824.1, 0.2);
+  near(byId.F.netProfit, -826.1, 0.2);
   assert.deepEqual(res.totals.lossOrderIds, ["F"]);
   near(res.convergence.costDiff, 0, 1e-9);
   near(res.convergence.netDiff, 0, 1e-9);
@@ -122,9 +131,10 @@ test("地圖選點段距覆寫與自訂地點收斂驗證", () => {
   assert.equal(res.convergence.passed, true);
 });
 
-test("智慧路線與分流最佳化：基準 6 筆自動找出利潤最高且虧損歸零路線", () => {
+test("減碳優先＋兼顧成本最佳化：反向高碳順序 (F→B, 7.835 kgCO2e) 自動校正為先卸重貨 (B→F, 1.552 kgCO2e) 減碳逾 80%", () => {
+  const reversedOrders = data.orders.slice().reverse().map((o, idx) => ({ ...o, seq: idx + 1 }));
   const opt = calc.optimizeTripPlan({
-    orders: data.orders,
+    orders: reversedOrders,
     depot: data.depot,
     depotCoords: data.depotCoords,
     distanceMatrix: data.distanceMatrix,
@@ -133,10 +143,11 @@ test("智慧路線與分流最佳化：基準 6 筆自動找出利潤最高且�
     pricing: data.defaultPricing
   });
   assert.equal(opt.isAlreadyOptimal, false);
-  assert.equal(opt.current.hiddenLossCount, 1);
-  assert.equal(opt.best.hiddenLossCount, 0);
-  assert.ok(opt.best.totalNet > opt.current.totalNet);
-  near(opt.best.totalCost, 2804.4, 0.2);
+  assert.deepEqual(opt.best.orderedIds, ["B", "A", "C", "D", "E", "F"]);
+  assert.equal(opt.best.mode, "self");
+  near(opt.best.totalCo2e, 1.5515, 0.002);
+  assert.ok(opt.co2Saved > 6.0);
+  assert.ok(opt.co2SavedPct > 0.80);
 });
 
 test("智慧混合分流：極遠偏遠小單自動分流改派外包零擔以最大化利潤", () => {

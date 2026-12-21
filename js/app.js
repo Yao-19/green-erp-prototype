@@ -47,14 +47,14 @@
   var initialStep = (!isNaN(stepParam) && stepParam >= 1 && stepParam <= 4) ? stepParam : 1;
 
   var STEP_META = [
-    { id: 1, label: "訂單池" },
-    { id: 2, label: "運費比價" },
-    { id: 3, label: "拆帳與碳排" },
-    { id: 4, label: "毛利與憑證" }
+    { id: 1, label: "訂單與數據" },
+    { id: 2, label: "併單減碳決策" },
+    { id: 3, label: "產品碳排分攤" },
+    { id: 4, label: "碳排憑證與報表" }
   ];
 
   var state = {
-    step: initialStep, // 1: 訂單池 -> 2: 運費比價 -> 3: 拆帳與碳排 -> 4: 毛利與憑證
+    step: initialStep, // 1: 訂單與數據 -> 2: 併單減碳決策 -> 3: 產品碳排分攤 -> 4: 碳排憑證與報表
     routeMode: "auto", // "auto" | "manual"
     depot: BASE.depot || "五股倉",
     depotCoords: Object.assign({}, BASE.depotCoords || { lat: 25.0672, lng: 121.4526 }),
@@ -67,9 +67,9 @@
     pricing: deepClonePricing(BASE.defaultPricing),
     skus: cloneSkus(BASE.skuCatalog),
     orders: cloneOrders(BASE.orders),
-    sourceLabel: "德麥 113 年財報基準",
+    sourceLabel: "德麥 2025 財報基準",
     selectedOrderId: "F",
-    stage3ChartTab: "unloading", // "unloading" | "margin"
+    stage3ChartTab: "footprint", // "footprint" | "margin"
     csvMenuOpen: false,
     mapOpen: false,
     mapTarget: "B",
@@ -114,7 +114,9 @@
   function fmt0(v) { return Number(v).toLocaleString("en-US", { maximumFractionDigits: 0 }); }
   function fmt1(v) { return Number(v).toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 }); }
   function fmt3(v) { return Number(v).toLocaleString("en-US", { minimumFractionDigits: 3, maximumFractionDigits: 3 }); }
+  function fmt4(v) { return Number(v).toLocaleString("en-US", { minimumFractionDigits: 4, maximumFractionDigits: 4 }); }
   function sfmt1(v) { var n = Number(v); return (n >= 0 ? "+" : "-") + fmt1(Math.abs(n)); }
+  function sfmt3(v) { var n = Number(v); return (n >= 0 ? "+" : "-") + fmt3(Math.abs(n)); }
   function esc(str) {
     return String(str == null ? "" : str)
       .replace(/&/g, "&amp;")
@@ -378,29 +380,32 @@
   }
 
   function exportAllocationCsv(res) {
-    var rows = ["訂單,目的地,順序,實重_kg,材積_CBM,計費重_kg,累計距_km,原毛利,分攤運費,真實淨利,碳排_kgCO2e,方案,重量標準,碳排標準"];
+    var rows = ["訂單,目的地,品項,數量,單位,配送碳排_kgCO2e,單位產品碳足跡_kgCO2e,碳排占比,順序,實重_kg,材積_CBM,計費重_kg,累計距_km,分攤運費_附加,原毛利_附加,真實淨利_附加,方案,碳排標準"];
     res.orders.forEach(function (o) {
       rows.push([
-        o.id, o.stop, o.seq, o.w_kg, o.vol.toFixed(2), o.cw_kg.toFixed(1),
-        o.cum_km.toFixed(1), o.gross, o.allocatedCost.toFixed(1), o.netProfit.toFixed(1),
-        o.co2e.toFixed(4), res.activeModeLabel, res.weightStandard.label, res.carbonStandard.key
+        o.id, o.stop, (o.item || "自訂品項").replace(/,/g, " "), o.qtyNum, o.unitLabel,
+        o.co2e.toFixed(4), o.unitCo2e.toFixed(4), (o.co2Share * 100).toFixed(1) + "%",
+        o.seq, o.w_kg, o.vol.toFixed(2), o.cw_kg.toFixed(1),
+        o.cum_km.toFixed(1), o.allocatedCost.toFixed(1), o.gross, o.netProfit.toFixed(1),
+        res.activeModeLabel, res.carbonStandard.key
       ].join(","));
     });
-    downloadCsv("GreenERP_逐段動態拆帳與碳排.csv", rows.join("\n"));
-    pushToast("已匯出逐段拆帳 CSV");
+    downloadCsv("GreenERP_產品碳排分攤與運費明細.csv", rows.join("\n"));
+    pushToast("已匯出產品碳排與運費明細 CSV");
   }
 
   function exportWritebackCsv(res) {
-    var rows = ["訂單,目的地,原毛利,分攤運費,真實淨利,狀態,碳排_kgCO2e,憑證編號"];
+    var rows = ["訂單,目的地,品項,數量,單位,配送碳排_kgCO2e,單位產品碳足跡_kgCO2e,憑證編號,分攤運費_附加,原毛利_附加,真實淨利_附加,損益狀態"];
     res.orders.forEach(function (o) {
       rows.push([
-        o.id, o.stop, o.gross, o.allocatedCost.toFixed(1), o.netProfit.toFixed(1),
-        o.isLoss ? "隱藏虧損" : "正向獲利",
-        o.co2e.toFixed(4), "GERP-" + BASE.stockCode + "-2026-ORDER-" + o.id
+        o.id, o.stop, (o.item || "自訂品項").replace(/,/g, " "), o.qtyNum, o.unitLabel,
+        o.co2e.toFixed(4), o.unitCo2e.toFixed(4), "GERP-" + BASE.stockCode + "-2026-ORDER-" + o.id,
+        o.allocatedCost.toFixed(1), o.gross, o.netProfit.toFixed(1),
+        o.isLoss ? "隱藏虧損" : "正向獲利"
       ].join(","));
     });
-    downloadCsv("GreenERP_毛利回寫與ISO14083憑證.csv", rows.join("\n"));
-    pushToast("已匯出 ERP 回寫 CSV");
+    downloadCsv("GreenERP_車次碳排憑證與運費報表.csv", rows.join("\n"));
+    pushToast("已匯出車次碳排與運費報表 CSV");
   }
 
   function handleCsvText(text, label) {
@@ -431,23 +436,23 @@
   }
 
   // ========================================================================
-  // Solid Standard SVG Pie Chart (Clean Contiguous Wedges — Zero Gaps/Caps)
+  // Solid Standard SVG Pie Chart (Carbon Allocation Share — Contiguous Wedges)
   // ========================================================================
 
-  function buildFajrDonutCard(res) {
+  function buildCarbonPieCard(res) {
     var palette = [
       "var(--series-1)", "var(--series-4)", "var(--series-3)",
       "var(--series-5)", "var(--series-2)", "var(--series-6)"
     ];
-    var orders = res.orders.slice().sort(function (a, b) { return b.allocatedCost - a.allocatedCost; });
-    var total = res.totals.total_cost;
+    var orders = res.orders.slice().sort(function (a, b) { return b.co2e - a.co2e; });
+    var total = res.totals.total_co2e;
     var r = 92;
     var cx = 105;
     var cy = 105;
 
     var colorById = {};
     orders.forEach(function (o, idx) {
-      colorById[o.id] = o.isLoss ? "var(--crimson)" : palette[idx % palette.length];
+      colorById[o.id] = palette[idx % palette.length];
     });
 
     var startAngle = -Math.PI / 2;
@@ -456,7 +461,7 @@
       slices = '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="' + colorById[orders[0].id] + '" stroke="var(--bg-card)" stroke-width="2"/>';
     } else {
       orders.forEach(function (o) {
-        var share = total > 0 ? o.allocatedCost / total : 0;
+        var share = total > 0 ? o.co2e / total : 0;
         if (share <= 0) return;
         var sweep = share * Math.PI * 2;
         var endAngle = startAngle + sweep;
@@ -468,29 +473,29 @@
         var d = "M " + cx + " " + cy + " L " + x1.toFixed(2) + " " + y1.toFixed(2) +
           " A " + r + " " + r + " 0 " + largeArc + " 1 " + x2.toFixed(2) + " " + y2.toFixed(2) + " Z";
         slices += '<path d="' + d + '" fill="' + colorById[o.id] + '" stroke="var(--bg-card)" stroke-width="1.8" stroke-linejoin="round">' +
-          "<title>訂單 " + esc(o.id + " · " + o.stop) + "：$" + fmt1(o.allocatedCost) + "（" + (o.costShare * 100).toFixed(1) + "%）</title></path>";
+          "<title>訂單 " + esc(o.id + " · " + o.stop) + "：" + fmt3(o.co2e) + " kgCO₂e（" + (o.co2Share * 100).toFixed(1) + "%）</title></path>";
         startAngle = endAngle;
       });
     }
 
     var legendHtml = "";
     orders.forEach(function (o) {
-      var pct = (o.costShare * 100).toFixed(1);
+      var pct = (o.co2Share * 100).toFixed(1);
       legendHtml += '<button type="button" class="donut-leg-item" data-jump-order="' + esc(o.id) + '">' +
         '<span class="donut-leg-left"><i class="donut-swatch" style="background:' + colorById[o.id] + '"></i>' + esc(o.id + " · " + o.stop) + "</span>" +
-        '<span class="donut-leg-right">$' + fmt1(o.allocatedCost) + ' <span style="color:var(--ink-muted);font-weight:500;">(' + pct + "%)</span></span>" +
+        '<span class="donut-leg-right">' + fmt3(o.co2e) + ' kg <span style="color:var(--ink-muted);font-weight:500;">(' + pct + "%)</span></span>" +
         "</button>";
     });
 
     return '<section class="card">' +
-      '<div class="card-head" style="margin-bottom:10px;"><div><h2 class="card-title">整趟運費分攤占比</h2><div class="card-sub">各筆訂單實際分攤之運費比例（點圖例直達憑證）</div></div></div>' +
+      '<div class="card-head" style="margin-bottom:10px;"><div><h2 class="card-title">各訂單配送碳排占比</h2><div class="card-sub">依物理實重逐段卸貨核算之 WTW 碳排比例（點圖例直達憑證）</div></div></div>' +
       '<div class="donut-wrap">' +
       '<div class="donut-svg-box">' +
-      '<svg viewBox="0 0 210 210" role="img" aria-label="整趟運費分攤圓餅圖">' +
+      '<svg viewBox="0 0 210 210" role="img" aria-label="各訂單配送碳排分攤圓餅圖">' +
       '<circle cx="' + cx + '" cy="' + cy + '" r="' + r + '" fill="var(--bg-subtle)"/>' +
       slices + "</svg>" +
       "</div>" +
-      '<div class="pie-total-line">整趟總分攤運費：NT$ ' + fmt1(total) + "</div>" +
+      '<div class="pie-total-line">整趟總配送碳排：' + fmt3(total) + " kgCO₂e</div>" +
       '<div class="donut-legend">' + legendHtml + "</div>" +
       "</div></section>";
   }
@@ -685,13 +690,21 @@
       }).join("") +
       "</tbody></table></div>";
 
-    var routeBadgeHtml = state.routeMode === "auto"
-      ? '<span class="badge badge-forest"><span class="dot"></span>系統自動最佳路線</span>'
-      : '<span class="badge badge-amber">手動拖曳／調整順序</span><button type="button" class="btn" id="restoreAutoTopBtn" style="min-height:32px;padding:4px 11px;font-size:13px;">' + icon("sparkle", 14) + " 恢復系統最佳路線</button>";
+    var selectedOrders = state.orders.filter(function (o) { return o.selected !== false; });
+    var readyCount = selectedOrders.filter(function (o) {
+      return Boolean(o.stop && String(o.stop).trim()) && Number(o.w_kg) > 0 && Number(o.direct_km) > 0 && Number(o.qty || 1) > 0;
+    }).length;
+    var dataHealthBadge = selCount > 0 && readyCount === selCount
+      ? '<span class="badge badge-forest" id="activityDataBadge"><span class="dot"></span>活動數據 ' + readyCount + "/" + selCount + " 齊全 · 免司機補登</span>"
+      : '<span class="badge badge-amber" id="activityDataBadge">尚缺 ' + Math.max(0, selCount - readyCount) + " 筆活動數據</span>";
 
-    return '<section class="module-section" id="sec-orders" aria-label="訂單池"><div class="stage-wrap">' +
+    var routeBadgeHtml = state.routeMode === "auto"
+      ? '<span class="badge badge-forest"><span class="dot"></span>減碳優先最佳路線</span>'
+      : '<span class="badge badge-amber">手動拖曳／調整順序</span><button type="button" class="btn" id="restoreAutoTopBtn" style="min-height:32px;padding:4px 11px;font-size:13px;">' + icon("sparkle", 14) + " 恢復低碳最佳路線</button>";
+
+    return '<section class="module-section" id="sec-orders" aria-label="訂單與數據"><div class="stage-wrap">' +
       '<div class="page-bar">' +
-      '<div class="page-bar-left"><h1 class="page-title">訂單池與品項試算</h1><span class="page-hint">確認訂單、數量與地點後，點右上「下一步：運費比價」將自動套用最佳路線與方案</span></div>' +
+      '<div class="page-bar-left"><h1 class="page-title">訂單與活動數據</h1><span class="page-hint">對接 ERP 品項與地址自動換算實重、材積與里程（免司機補登），點右上「下一步：併單減碳決策」自動最佳化</span></div>' +
       '<div class="page-bar-actions">' +
       '<div class="menu-wrap" id="csvMenuWrap">' +
       '<button type="button" class="btn" id="csvMenuBtn" aria-expanded="' + (state.csvMenuOpen ? "true" : "false") + '">' + icon("upload", 15) + " 匯入 CSV</button>" +
@@ -703,7 +716,7 @@
       "</div>" +
       '<div class="menu-actions-col">' +
       '<button type="button" class="menu-item-btn" id="downloadTplBtn"><span>下載標準 CSV 範本</span>' + icon("download", 14) + "</button>" +
-      '<button type="button" class="menu-item-btn" id="restoreBaselineBtn"><span>載入德麥 113 年真實基準 6 筆</span>' + icon("rotate", 14) + "</button>" +
+      '<button type="button" class="menu-item-btn" id="restoreBaselineBtn"><span>載入德麥 2025 真實基準 6 筆</span>' + icon("rotate", 14) + "</button>" +
       '<button type="button" class="menu-item-btn is-muted" id="testBadCsvBtn"><span>測試異常格式檢核</span>' + icon("alert", 14) + "</button>" +
       "</div></div></div>" +
       "</div></div>" +
@@ -733,8 +746,8 @@
       datalistHtml +
       '<section class="card">' +
       '<div class="card-head">' +
-      '<div><h2 class="card-title">待出貨訂單清單</h2><div class="card-sub">長按站點列或拖曳左側 ⋮⋮ 可自由滑動調整順序；改數量自動連動實重、材積與原毛利</div></div>' +
-      '<div class="route-status-bar">' + routeBadgeHtml +
+      '<div><h2 class="card-title">待出貨訂單與活動數據清單</h2><div class="card-sub">長按站點列或拖曳左側 ⋮⋮ 可調整順序；品項與數量自動串聯實重、材積與道路里程</div></div>' +
+      '<div class="route-status-bar">' + dataHealthBadge + routeBadgeHtml +
       '<label class="status-switch" title="切換表格顯示欄位數量">' +
       '<input type="checkbox" data-toggle-table="stage1"' + (isFull ? " checked" : "") + " />" +
       '<span class="sw-text-stack"><span class="sw-text-off">精簡欄</span><span class="sw-text-on">展開細項</span></span>' +
@@ -751,15 +764,15 @@
       '<button type="button" class="btn btn-primary" id="openAddOrderBtn">' + icon("plus", 15) + " 新增訂單</button>" +
       '<button type="button" class="btn" id="openAddSkuBtn">' + icon("box", 15) + " 新增新品項（設定單重與長寬高）</button>" +
       "</div>" +
-      '<span class="table-footer-hint">已內建 ' + state.skus.length + " 項品項規格（含德麥 5 項標準烘焙品項），免手動填寫 CBM</span>" +
+      '<span class="table-footer-hint">已內建 ' + state.skus.length + " 項品項規格（含德麥 5 項標準烘焙品項），免手動填寫 CBM 與油耗</span>" +
       "</div>" +
       "</section>" +
-      renderAccordion("dataSources", "真實數據來源與毛利推算依據", "德麥 113 年毛利率 32.36% × 真實批發品項 × 公開運費與碳排標準", sourcesTableHtml) +
+      renderAccordion("dataSources", "國際碳排標準與 2025 德麥真實數據依據", "ISO 14083 / DEFRA / GLEC × 德麥 114 年（2025）財報 67.80 億／毛利率 32.21%", sourcesTableHtml) +
       "</div></section>";
   }
 
   // ========================================================================
-  // Module 2: 運費比價（預設自動最佳化＋互斥二選一派送切換 [併車自送 | 改派零擔]）
+  // Module 2: 併單減碳決策（減碳優先＋兼顧成本，三方案碳排比對＋附加運費參考）
   // ========================================================================
 
   function renderFreightSection(outcome) {
@@ -773,58 +786,68 @@
     var modes = [
       {
         key: "self",
-        title: "自己送貨（含回程）",
+        title: "自己送貨（含回程併車）",
+        co2e: comp.self.totalCo2e,
         cost: comp.self.totalCost,
-        formula: "出車 $" + fmt0(comp.self.dispatchFixedFee) + " + 往返 " + fmt1(comp.self.billedKm) + " km × $" + comp.self.perKmRate
+        scopeLabel: comp.self.scopeLabel,
+        formula: "Scope 1 直達併車（先卸重貨低噸公里）· 附加運費 $" + fmt0(comp.self.dispatchFixedFee) + " + " + fmt1(comp.self.billedKm) + " km × $" + comp.self.perKmRate
       },
       {
         key: "outsource_charter",
         title: "外包整趟包車",
+        co2e: comp.outsource_charter.totalCo2e,
         cost: comp.outsource_charter.totalCost,
-        formula: comp.outsource_charter.isOverride
-          ? "車行實報價（順向 " + fmt1(route.tour_km) + " km）"
-          : ("行情 $" + fmt0(comp.outsource_charter.pricing.baseFee) + " + " + fmt1(route.tour_km) + " km × $" + comp.outsource_charter.pricing.perKm)
+        scopeLabel: comp.outsource_charter.scopeLabel,
+        formula: "Scope 3 委外專車（同路徑物理碳排）· " + (comp.outsource_charter.isOverride
+          ? "車行實報價 $" + fmt0(comp.outsource_charter.totalCost)
+          : ("行情 $" + fmt0(comp.outsource_charter.pricing.baseFee) + " + " + fmt1(route.tour_km) + " km × $" + comp.outsource_charter.pricing.perKm))
       },
       {
         key: "outsource_ltl",
         title: "外包逐單零擔",
+        co2e: comp.outsource_ltl.totalCo2e,
         cost: comp.outsource_ltl.totalCost,
-        formula: res.totals.orderCount + " 筆依計費重與直送距獨立計費"
+        scopeLabel: comp.outsource_ltl.scopeLabel,
+        formula: "Scope 3 集貨→轉運站→幹線多段轉運（GLEC v3.0 網路係數 ×" + comp.ltlCarbonFactor.toFixed(2) + "）"
       }
     ];
 
     var routeStopNames = (route.legs || []).map(function (l) { return l.to; });
     var ltlOrdersNow = res.orders.filter(function (o) { return o.deliveryChannel === "outsource_ltl"; });
     var selfRouteSummary = res.activeMode === "outsource_ltl"
-      ? "自營車不出車（全數交由外包逐單零擔獨立配送）"
-      : ("自營貨車巡迴路線：「" + esc(state.depot) + " → " + esc(routeStopNames.join(" → ")) + " → 返倉」（往返 " + fmt1(route.roundtrip_km) + " km）");
+      ? "自營車不出車（全數改交由外包逐單零擔轉運網路配送）"
+      : ("自營貨車減碳巡迴順序：「" + esc(state.depot) + " → " + esc(routeStopNames.join(" → ")) + " → 返倉」（往返 " + fmt1(route.roundtrip_km) + " km，先卸重貨降低噸公里）");
 
     var splitLtlStripHtml = ltlOrdersNow.length > 0
       ? '<div class="split-ltl-box">' +
         '<span>' + icon("box", 15) + " 獨立外包零擔寄送（已抽離自營車路線）：</span>" +
         ltlOrdersNow.map(function (o) {
-          return '<span class="split-ltl-chip">訂單 ' + esc(o.id + " · " + o.stop) + "（零擔 $" + fmt1(o.allocatedCost) + "）</span>";
+          return '<span class="split-ltl-chip">訂單 ' + esc(o.id + " · " + o.stop) + "（碳排 " + fmt3(o.co2e) + " kg · 附加 $" + fmt1(o.allocatedCost) + "）</span>";
         }).join("") +
         "</div>"
       : "";
 
-    var optCardHtml = '<section class="opt-card" aria-label="目前自動最佳化排程摘要">' +
+    var co2VsLtlText = comp.outsource_ltl.totalCo2e > res.totals.total_co2e + 0.001
+      ? ("較全委外零擔減碳 -" + ((comp.outsource_ltl.totalCo2e - res.totals.total_co2e) / comp.outsource_ltl.totalCo2e * 100).toFixed(1) + "%")
+      : (res.activeMode === "outsource_ltl" ? "Scope 3 轉運網路基準" : "與零擔相當");
+
+    var optCardHtml = '<section class="opt-card" aria-label="目前自動減碳最佳化摘要">' +
       '<div class="opt-head">' +
       '<div>' +
-      '<div class="opt-title">' + icon("sparkle", 18) + (state.routeMode === "auto" ? "已自動套用系統最佳路線與運送方式" : "目前採用手動調整路線／派送配置") + "</div>" +
+      '<div class="opt-title">' + icon("sparkle", 18) + (state.routeMode === "auto" ? "已自動套用減碳優先＋兼顧成本最佳排程" : "目前採用手動調整路線／派送配置") + "</div>" +
       '<div class="opt-desc">' + (state.routeMode === "auto"
-        ? "系統已依訂單池內容自動算出總淨利最高、虧損最少的配送順序與各單派送方式；你可在下方隨時微調單筆為併車自送或改派零擔。"
-        : "目前依照你手動拖曳的順序或切換的派送方式計算；若想切回系統最省配置，點右側即可一鍵恢復。") + "</div>" +
+        ? "系統已依物理實重先卸重貨並比較三方案碳排與運費，自動套用最低碳排且兼顧成本之併車方案；你也可於下方自由微調單筆派送方式。"
+        : "目前依照你手動拖曳順序或切換派送方式即時重算碳排與運費；若想切回系統減碳最佳排程，點右側即可一鍵恢復。") + "</div>" +
       "</div>" +
       '<div style="display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
       (state.routeMode === "auto"
-        ? '<span class="badge badge-forest"><span class="dot"></span>自動最佳化生效中</span>'
-        : '<button type="button" class="btn btn-forest" id="restoreAutoFreightBtn">' + icon("sparkle", 15) + " 恢復系統自動最佳化</button>") +
+        ? '<span class="badge badge-forest"><span class="dot"></span>減碳最佳化生效中</span>'
+        : '<button type="button" class="btn btn-forest" id="restoreAutoFreightBtn">' + icon("sparkle", 15) + " 恢復減碳最佳化</button>") +
       "</div></div>" +
       '<div class="opt-metrics-3">' +
-      '<div class="opt-metric"><div class="opt-metric-k">採用模式與總運費</div><div class="opt-metric-v">' + esc(res.activeModeLabel) + ' · $' + fmt1(res.totals.total_cost) + "</div></div>" +
-      '<div class="opt-metric"><div class="opt-metric-k">整趟真實總淨利</div><div class="opt-metric-v ' + (res.totals.total_net < 0 ? "txt-crimson" : "txt-forest") + '">' + sfmt1(res.totals.total_net) + " 元</div></div>" +
-      '<div class="opt-metric"><div class="opt-metric-k">隱藏虧損訂單</div><div class="opt-metric-v ' + (res.totals.hiddenLossCount === 0 ? "txt-forest" : "txt-crimson") + '">' + (res.totals.hiddenLossCount === 0 ? "0 筆（全車正獲利）" : (res.totals.hiddenLossCount + " 筆（實虧 -$" + fmt1(res.totals.hiddenLossSum) + "）")) + "</div></div>" +
+      '<div class="opt-metric"><div class="opt-metric-k">整趟總碳排（核心指標）</div><div class="opt-metric-v txt-forest">' + fmt3(res.totals.total_co2e) + ' kgCO₂e <span style="font-size:12px;font-weight:600;color:var(--ink-secondary);">· ' + esc(co2VsLtlText) + "</span></div></div>" +
+      '<div class="opt-metric"><div class="opt-metric-k">採用模式與載貨里程</div><div class="opt-metric-v">' + esc(res.activeModeLabel) + " · " + fmt1(route.tour_km) + " km</div></div>" +
+      '<div class="opt-metric"><div class="opt-metric-k">附加參考：總運費與預估淨利</div><div class="opt-metric-v">NT$ ' + fmt1(res.totals.total_cost) + ' <span style="font-size:12px;font-weight:600;" class="' + (res.totals.total_net < 0 ? "txt-crimson" : "txt-forest") + '">· 淨利 ' + sfmt1(res.totals.total_net) + " 元</span></div></div>" +
       "</div>" +
       '<div class="split-route-box">' +
       '<div class="opt-route-line">' + selfRouteSummary + "</div>" +
@@ -834,21 +857,22 @@
 
     var cardsHtml = modes.map(function (m) {
       var isAct = res.activeMode === m.key;
-      var isBest = comp.cheapestMode === m.key;
-      var diff = m.cost - comp.cheapestCost;
-      var badge = isBest
-        ? '<span class="badge badge-forest"><span class="dot"></span>最省推薦</span>'
-        : (isAct ? '<span class="badge badge-amber">目前採用</span>' : "");
-      var delta = isBest
-        ? (m.key === "self" && comp.savingsVsCharter > 0
-            ? ("較包車省 " + (comp.savingsPctVsCharter * 100).toFixed(1) + "% · 較零擔省 " + (comp.savingsPctVsLtl * 100).toFixed(1) + "%")
-            : "本批最低總成本")
-        : ("比最省多付 +$" + fmt0(diff));
+      var isBestCo2 = comp.lowestCo2Mode === m.key;
+      var co2Diff = m.co2e - comp.lowestCo2;
+      var badge = isBestCo2
+        ? '<span class="badge badge-forest"><span class="dot"></span>低碳最優</span>'
+        : (isAct ? '<span class="badge badge-amber">目前採用</span>' : '<span class="badge">' + esc(m.scopeLabel.split(" ")[0] + " " + m.scopeLabel.split(" ")[1]) + "</span>");
+      var co2Delta = co2Diff <= 0.001
+        ? (comp.co2SavedVsLtl > 0.001 && m.key !== "outsource_ltl"
+            ? ("較零擔減碳 -" + fmt3(comp.co2SavedVsLtl) + " kg（-" + (comp.co2SavedPctVsLtl * 100).toFixed(1) + "%）")
+            : "本批最低總碳排")
+        : ("比最低碳多排 +" + fmt3(co2Diff) + " kgCO₂e（+" + ((co2Diff / Math.max(0.0001, comp.lowestCo2)) * 100).toFixed(1) + "%）");
 
       return '<button type="button" class="mode-card' + (isAct ? " is-active" : "") + '" data-select-mode="' + m.key + '" aria-pressed="' + (isAct ? "true" : "false") + '">' +
         '<div><div class="mode-top"><span class="mode-name">' + esc(m.title) + "</span>" + badge + "</div>" +
-        '<div class="mode-price">NT$ ' + renderAnimatedNum("s2_" + m.key, fmt0(m.cost), m.cost) + "</div>" +
-        '<div class="mode-delta">' + esc(delta) + "</div></div>" +
+        '<div class="mode-price">' + renderAnimatedNum("s2_" + m.key, fmt3(m.co2e), m.co2e) + '<span class="stat-unit">kgCO₂e</span></div>' +
+        '<div class="mode-delta">' + esc(co2Delta) + "</div>" +
+        '<div class="mode-secondary-cost">附加運費：NT$ ' + fmt0(m.cost) + "</div></div>" +
         '<div class="mode-formula">' + esc(m.formula) + "</div>" +
         "</button>";
     }).join("");
@@ -858,19 +882,25 @@
     if (bestPlan && bestPlan.ltlOrderIds) {
       bestPlan.ltlOrderIds.forEach(function (id) { bestLtlSet[id] = true; });
     }
-    var ltlCostMap = {};
-    comp.outsource_ltl.breakdown.forEach(function (item) { ltlCostMap[item.id] = item.cost; });
+    var ltlMap = {};
+    comp.outsource_ltl.breakdown.forEach(function (item) { ltlMap[item.id] = item; });
 
-    // Clear Before -> After Impact Feedback Card when user toggles a single order's dispatch
+    // Clear Before -> After Impact Feedback Card (Carbon-First!)
     var dc = state.lastDispatchChange;
     var impactCardHtml = "";
     if (dc) {
+      var isLowerCo2 = dc.co2Diff < -0.0005;
+      var co2Tag = Math.abs(dc.co2Diff) < 0.0005
+        ? '<span class="delta-pill is-save">碳排持平</span>'
+        : (isLowerCo2
+            ? '<span class="delta-pill is-save">減碳 -' + fmt3(Math.abs(dc.co2Diff)) + " kg</span>"
+            : '<span class="delta-pill is-extra">增排 +' + fmt3(dc.co2Diff) + " kg</span>");
       var isCheaper = dc.costDiff < -0.05;
       var costTag = Math.abs(dc.costDiff) < 0.05
         ? '<span class="delta-pill is-save">持平</span>'
         : (isCheaper
-            ? '<span class="delta-pill is-save">省下 $' + fmt1(Math.abs(dc.costDiff)) + "</span>"
-            : '<span class="delta-pill is-extra">多花 +$' + fmt1(dc.costDiff) + "</span>");
+            ? '<span class="delta-pill is-save">-$' + fmt1(Math.abs(dc.costDiff)) + "</span>"
+            : '<span class="delta-pill is-extra">+$' + fmt1(dc.costDiff) + "</span>");
       var routeActionDesc = dc.toChannel === "ltl"
         ? ("自營車不再前往「" + esc(dc.stop) + "」")
         : ("「" + esc(dc.stop) + "」重新併入自營車巡迴");
@@ -879,22 +909,16 @@
         : (dc.kmDiff < 0
             ? ("往返 " + fmt1(dc.beforeRoundtripKm) + " → " + fmt1(dc.afterRoundtripKm) + " km（少跑 " + fmt1(Math.abs(dc.kmDiff)) + " km）")
             : ("往返 " + fmt1(dc.beforeRoundtripKm) + " → " + fmt1(dc.afterRoundtripKm) + " km（多跑 " + fmt1(dc.kmDiff) + " km）"));
-      var orderCostDiff = dc.afterOrderCost - dc.beforeOrderCost;
-      var orderDeltaPill = Math.abs(orderCostDiff) < 0.05
-        ? ""
-        : (orderCostDiff < 0
-            ? '<span class="delta-pill is-save">-$' + fmt1(Math.abs(orderCostDiff)) + "</span>"
-            : '<span class="delta-pill is-extra">+$' + fmt1(orderCostDiff) + "</span>");
 
-      impactCardHtml = '<div class="dispatch-impact-card' + (isCheaper ? " is-better" : "") + '" id="dispatchImpactCard" role="status">' +
+      impactCardHtml = '<div class="dispatch-impact-card' + (isLowerCo2 ? " is-better" : "") + '" id="dispatchImpactCard" role="status">' +
         '<div class="dispatch-impact-head">' +
-        '<div class="dispatch-impact-title">' + icon("truck", 17) + " 剛剛的改動影響：訂單 " + esc(dc.oid + "（" + dc.stop + "）") + "已改為「" + (dc.toChannel === "ltl" ? "改派外包零擔" : "併車自送") + "」</div>" +
+        '<div class="dispatch-impact-title">' + icon("leaf", 17) + " 剛剛的改動影響：訂單 " + esc(dc.oid + "（" + dc.stop + "）") + "已改為「" + (dc.toChannel === "ltl" ? "改派外包零擔" : "併車自送") + "」</div>" +
         '<button type="button" class="btn" id="dismissImpactBtn" style="min-height:30px;padding:3px 10px;font-size:12px;">關閉摘要</button>' +
         "</div>" +
         '<div class="dispatch-impact-grid">' +
-        '<div class="dispatch-impact-cell"><div class="dispatch-impact-k">1. 整趟總運費變化</div><div class="dispatch-impact-v">$' + fmt1(dc.beforeTotalCost) + " → $" + fmt1(dc.afterTotalCost) + costTag + '</div><div class="dispatch-impact-sub">總淨利：' + sfmt1(dc.beforeTotalNet) + " → " + sfmt1(dc.afterTotalNet) + ' 元</div></div>' +
+        '<div class="dispatch-impact-cell"><div class="dispatch-impact-k">1. 整趟總碳排變化（主軸）</div><div class="dispatch-impact-v">' + fmt3(dc.beforeTotalCo2e) + " → " + fmt3(dc.afterTotalCo2e) + " kg" + co2Tag + '</div><div class="dispatch-impact-sub">訂單 ' + esc(dc.oid) + " 本身碳排：" + fmt3(dc.beforeOrderCo2e) + " → " + fmt3(dc.afterOrderCo2e) + " kgCO₂e</div></div>" +
         '<div class="dispatch-impact-cell"><div class="dispatch-impact-k">2. 自營貨車路線變化</div><div class="dispatch-impact-v">' + routeActionDesc + '</div><div class="dispatch-impact-sub">' + kmDesc + "</div></div>" +
-        '<div class="dispatch-impact-cell"><div class="dispatch-impact-k">3. 訂單 ' + esc(dc.oid) + ' 本身損益變化</div><div class="dispatch-impact-v">運費 $' + fmt1(dc.beforeOrderCost) + " → $" + fmt1(dc.afterOrderCost) + orderDeltaPill + '</div><div class="dispatch-impact-sub">真實淨利：' + sfmt1(dc.beforeOrderNet) + " → " + sfmt1(dc.afterOrderNet) + ' 元</div></div>' +
+        '<div class="dispatch-impact-cell"><div class="dispatch-impact-k">3. 附加參考：運費與淨利變化</div><div class="dispatch-impact-v">運費 $' + fmt1(dc.beforeTotalCost) + " → $" + fmt1(dc.afterTotalCost) + costTag + '</div><div class="dispatch-impact-sub">總淨利：' + sfmt1(dc.beforeTotalNet) + " → " + sfmt1(dc.afterTotalNet) + " 元</div></div>" +
         "</div></div>";
     }
 
@@ -903,28 +927,28 @@
       var optSuggestsLtl = Boolean(bestLtlSet[o.id]) || (bestPlan && bestPlan.mode === "outsource_ltl");
       var isJustChanged = dc && dc.oid === o.id;
       var statusBadge = isCurrentlyLtl
-        ? '<span class="badge badge-amber">外包零擔直送 · 不佔自營車里程</span>'
-        : '<span class="badge badge-forest">併入自營車巡迴</span>';
+        ? '<span class="badge badge-amber">Scope 3 外包零擔（×1.60 轉運係數）</span>'
+        : '<span class="badge badge-forest">Scope 1 併入自營車巡迴</span>';
       var optNote = optSuggestsLtl !== isCurrentlyLtl
         ? ' <span class="badge">系統原建議：' + (optSuggestsLtl ? "零擔" : "併車自送") + "</span>"
         : "";
-      var standLtl = ltlCostMap[o.id] || 0;
+      var standLtl = ltlMap[o.id] || { cost: 0, co2e: 0 };
       var inlineDelta = "";
       if (isJustChanged) {
-        var od = dc.afterOrderCost - dc.beforeOrderCost;
-        if (Math.abs(od) >= 0.05) {
-          inlineDelta = od < 0
-            ? '<span class="delta-pill is-save">-$' + fmt1(Math.abs(od)) + "</span>"
-            : '<span class="delta-pill is-extra">+$' + fmt1(od) + "</span>";
+        var ocd = dc.afterOrderCo2e - dc.beforeOrderCo2e;
+        if (Math.abs(ocd) >= 0.0005) {
+          inlineDelta = ocd < 0
+            ? '<span class="delta-pill is-save">-' + fmt3(Math.abs(ocd)) + " kg</span>"
+            : '<span class="delta-pill is-extra">+' + fmt3(ocd) + " kg</span>";
         }
       }
 
-      return '<tr class="' + (o.isLoss ? "is-loss" : "") + (isJustChanged ? " dispatch-row-flash" : "") + '">' +
+      return '<tr class="' + (isJustChanged ? "dispatch-row-flash" : "") + '">' +
         '<td class="col-left"><span class="cell-main">訂單 ' + esc(o.id + " · " + o.stop) + '</span><span class="cell-sub">' + statusBadge + optNote + "</span></td>" +
-        "<td>" + fmt1(o.cw_kg) + " kg</td>" +
-        "<td>" + fmt1(o.direct_km) + " km</td>" +
-        "<td>$" + fmt1(standLtl) + "</td>" +
-        "<td><strong>$" + fmt1(o.allocatedCost) + "</strong>" + inlineDelta + "</td>" +
+        '<td class="dispatch-weight-cell">' + fmt0(o.w_kg) + ' kg<span class="cell-sub">計費重 ' + fmt0(o.cw_kg) + " kg</span></td>" +
+        "<td><strong>" + fmt3(o.co2e) + " kg</strong>" + inlineDelta + "</td>" +
+        "<td>" + fmt3(standLtl.co2e) + " kg</td>" +
+        "<td>$" + fmt1(o.allocatedCost) + "</td>" +
         '<td class="col-center"><div class="seg-choice" role="group" aria-label="訂單 ' + esc(o.id) + ' 派送方式">' +
         '<button type="button" class="seg-choice-btn is-self' + (!isCurrentlyLtl ? " is-active" : "") + '" data-set-dispatch="' + esc(o.id) + '" data-channel="self" aria-pressed="' + (!isCurrentlyLtl ? "true" : "false") + '">併車自送</button>' +
         '<button type="button" class="seg-choice-btn is-ltl' + (isCurrentlyLtl ? " is-active" : "") + '" data-set-dispatch="' + esc(o.id) + '" data-channel="ltl" aria-pressed="' + (isCurrentlyLtl ? "true" : "false") + '">改派零擔</button>' +
@@ -933,20 +957,22 @@
     }).join("");
 
     var dispatchDetailHtml = impactCardHtml +
-      '<p style="font-size:var(--text-sm);color:var(--ink-secondary);margin:0 0 12px 0;">系統已依利潤最大化預設每筆最划算的派送方式；點選任一筆「併車自送 / 改派零擔」上方立即顯示整趟運費、自營車路線里程與單筆損益的前後變化。</p>' +
-      '<div class="table-wrap"><table class="data-table"><thead><tr><th class="col-left">訂單與目前配送狀態</th><th>計費重</th><th>直送距</th><th>單筆零擔估價</th><th>目前分攤運費</th><th class="col-center">派送方式（二選一）</th></tr></thead><tbody>' +
+      '<p style="font-size:var(--text-sm);color:var(--ink-secondary);margin:0 0 12px 0;">系統已依「減碳優先＋兼顧成本」預設每筆最合適之派送方式；切換任一筆「併車自送 / 改派零擔」，上方立即呈現總碳排、路線里程與附加運費的前後變動。</p>' +
+      '<div class="table-wrap"><table class="data-table"><thead><tr><th class="col-left">訂單與目前配送狀態</th><th>實重 / 計費重</th><th>目前配送碳排</th><th>單筆零擔碳排</th><th>附加：分攤運費</th><th class="col-center">派送方式（二選一）</th></tr></thead><tbody>' +
       dispatchRowsHtml + "</tbody></table></div>";
 
-    var maxCost = modes.reduce(function (mx, m) { return Math.max(mx, m.cost); }, 1000);
+    var maxCo2 = modes.reduce(function (mx, m) { return Math.max(mx, m.co2e); }, 0.1);
     var capsuleHtml = modes.map(function (m) {
-      var pct = Math.max(8, (m.cost / maxCost) * 100);
+      var pct = Math.max(8, (m.co2e / maxCo2) * 100);
       var isAct = res.activeMode === m.key;
-      var diff = m.cost - comp.cheapestCost;
-      var ratioTxt = diff <= 0.01 ? "基準 1.0x" : ((m.cost / comp.cheapestCost).toFixed(1) + "x（+$" + fmt0(diff) + "）");
+      var diff = m.co2e - comp.lowestCo2;
+      var ratioTxt = diff <= 0.001
+        ? ("最低碳基準 · 運費 $" + fmt0(m.cost))
+        : ("+" + ((diff / Math.max(0.0001, comp.lowestCo2)) * 100).toFixed(1) + "% 碳排 · 運費 $" + fmt0(m.cost));
       return '<div class="capsule-row">' +
         '<div class="capsule-name">' + esc(m.title) + "</div>" +
-        '<div class="capsule-track"><div class="capsule-fill' + (isAct ? " is-active" : "") + '" style="width:' + pct.toFixed(1) + '%"></div></div>' +
-        '<div class="capsule-val">$' + fmt0(m.cost) + "<span>" + esc(ratioTxt) + "</span></div>" +
+        '<div class="capsule-track"><div class="capsule-fill' + (isAct ? " is-active" : (m.key === "outsource_ltl" ? " is-amber" : "")) + '" style="width:' + pct.toFixed(1) + '%"></div></div>' +
+        '<div class="capsule-val">' + fmt3(m.co2e) + " kgCO₂e<span>" + esc(ratioTxt) + "</span></div>" +
         "</div>";
     }).join("");
 
@@ -970,24 +996,24 @@
       '<div class="field"><label for="pLtlKg">超重單價 (元/kg)</label><input id="pLtlKg" type="number" min="0" step="0.5" data-pricing="outsource_ltl.perKg" value="' + cfg.outsource_ltl.perKg + '" /></div></div>' +
       '</div><div style="margin-top:12px;display:flex;justify-content:flex-end;"><button type="button" class="btn" id="resetPricingBtn">' + icon("rotate", 14) + " 恢復行情預設</button></div>";
 
-    return '<section class="module-section" id="sec-freight" aria-label="運費比價"><div class="stage-wrap">' +
+    return '<section class="module-section" id="sec-freight" aria-label="併單減碳決策"><div class="stage-wrap">' +
       '<div class="page-bar">' +
-      '<div class="page-bar-left"><h2 class="page-title">三方運費比價與最佳排程</h2><span class="page-hint">預設自動套用最划算方案；你也可點擊上方卡片或下方各單按鈕自由切換</span></div>' +
+      '<div class="page-bar-left"><h2 class="page-title">併單減碳決策與三方案比對</h2><span class="page-hint">以 ISO 14083 WTW 總碳排為優先準則並附帶三方案運費參考，解決人工併單難以量化的痛點</span></div>' +
       "</div>" +
       optCardHtml +
       '<section class="mode-grid-3" role="group" aria-label="三種出貨方案">' + cardsHtml + "</section>" +
       '<section class="card">' +
-      '<div class="card-head" style="margin-bottom:12px;"><div><h3 class="card-title">三方案總運費差距圖</h3><div class="card-sub">代表同一批 ' + res.totals.orderCount + " 筆訂單的總花費倍數：<strong>條柱越短越省錢</strong>，深綠為目前採用方案</div></div></div>" +
+      '<div class="card-head" style="margin-bottom:12px;"><div><h3 class="card-title">三方案總碳排差距圖（核心指標）</h3><div class="card-sub">比較同一批 ' + res.totals.orderCount + " 筆訂單的 WTW 總碳排：<strong>條柱越短越低碳</strong>，深綠為目前採用方案（右側附註附加運費）</div></div></div>" +
       '<div class="capsule-list">' + capsuleHtml + "</div>" +
       "</section>" +
-      renderAccordion("hybridDetail", "各單派送方式（預設採最佳化結果，可自由切換自送／零擔）", "目前 " + res.orders.filter(function (o) { return o.deliveryChannel === "outsource_ltl"; }).length + " 筆改派零擔", dispatchDetailHtml) +
-      renderAccordion("routeDetail", "巡迴路線與各段里程", "順向 " + fmt1(route.tour_km) + " km · 含回程 " + fmt1(route.roundtrip_km) + " km", routeHtml) +
-      renderAccordion("pricingEditor", "自訂企業合約費率與車行報價", "預設台灣市場行情，修改立即重算", pricingHtml) +
+      renderAccordion("hybridDetail", "各單派送方式（預設減碳最佳化，可自由切換併車自送／改派零擔）", "目前 " + res.orders.filter(function (o) { return o.deliveryChannel === "outsource_ltl"; }).length + " 筆改派零擔", dispatchDetailHtml) +
+      renderAccordion("routeDetail", "自營車巡迴路線與各段里程", "順向 " + fmt1(route.tour_km) + " km · 含回程 " + fmt1(route.roundtrip_km) + " km", routeHtml) +
+      renderAccordion("pricingEditor", "附加參數：自訂企業合約運費與車行報價", "預設台灣市場行情，修改立即重算", pricingHtml) +
       "</div></section>";
   }
 
   // ========================================================================
-  // Module 3: 逐段動態拆帳與碳排
+  // Module 3: 產品碳排分攤（訂單與單件產品配送碳足跡為主軸＋附加運費對照）
   // ========================================================================
 
   function renderCarbonSection(outcome) {
@@ -996,6 +1022,7 @@
     var tot = res.totals;
     var isFull = state.tableExpanded.stage3;
     var isLtl = res.activeMode === "outsource_ltl";
+    var chartTab = state.stage3ChartTab === "margin" ? "margin" : "footprint";
 
     var carbonTabs = [
       { k: "defra_2024", lbl: "DEFRA" },
@@ -1004,106 +1031,139 @@
       return '<button type="button" class="t-tab' + (state.carbonStandard === c.k ? " is-active" : "") + '" data-carbon-std="' + c.k + '" aria-pressed="' + (state.carbonStandard === c.k ? "true" : "false") + '">' + c.lbl + "</button>";
     }).join("");
 
-    // Right chart panel: Always show per-order Gross Margin vs Allocated Freight (100% consistent with Pie Chart & Order Ledger!)
-    var maxMoney = res.orders.reduce(function (m, o) { return Math.max(m, o.gross, o.allocatedCost); }, 500);
-    var rightChartBody = '<div class="chart-caption-line"><strong>圖表說明：</strong>每筆訂單的原始毛利（灰條）與實際分攤總運費（綠／紅條）直接對照；數值與左側圓餅圖、下方明細表完全一致（點擊列查憑證）。</div>' +
-      '<div class="track-rows">' +
-      res.orders.map(function (o) {
-        var gp = Math.max(4, (o.gross / maxMoney) * 82);
-        var cp = Math.max(4, (o.allocatedCost / maxMoney) * 82);
-        return '<div class="margin-row' + (o.isLoss ? " is-loss" : "") + '" data-jump-order="' + esc(o.id) + '">' +
-          '<div class="leg-label">訂單 ' + esc(o.id + " · " + o.stop.replace("車站", "")) + "<small>計費重 " + fmt0(o.cw_kg) + " kg</small></div>" +
-          '<div class="dual-bars">' +
-          '<div class="dual-bar-line"><div class="dual-bar-fill is-gross" style="width:' + gp.toFixed(1) + '%"></div><span class="dual-bar-val">原毛利 $' + fmt0(o.gross) + "</span></div>" +
-          '<div class="dual-bar-line"><div class="dual-bar-fill ' + (o.isLoss ? "is-loss" : "is-ok") + '" style="width:' + cp.toFixed(1) + '%"></div><span class="dual-bar-val">分攤運費 $' + fmt1(o.allocatedCost) + "</span></div>" +
-          "</div>" +
-          '<div class="margin-net ' + (o.isLoss ? "txt-crimson" : "txt-forest") + '">' + sfmt1(o.netProfit) + " ›</div>" +
-          "</div>";
-      }).join("") +
-      '</div><div class="chart-legend-inline">' +
-      '<span class="legend-chip"><i class="donut-swatch" style="background:var(--oat)"></i>原始毛利</span>' +
-      '<span class="legend-chip"><i class="donut-swatch" style="background:var(--forest)"></i>分攤運費（正淨利）</span>' +
-      '<span class="legend-chip"><i class="donut-swatch" style="background:var(--crimson)"></i>分攤運費（虧損）</span>' +
-      "</div>";
+    var rightTabsHtml = [
+      { k: "footprint", lbl: "產品碳足跡" },
+      { k: "margin", lbl: "運費與毛利（附加）" }
+    ].map(function (t) {
+      return '<button type="button" class="t-tab' + (chartTab === t.k ? " is-active" : "") + '" data-chart-tab="' + t.k + '" aria-pressed="' + (chartTab === t.k ? "true" : "false") + '">' + t.lbl + "</button>";
+    }).join("");
+
+    var maxUnitOrder = res.orders.reduce(function (best, o) {
+      return (!best || o.unitCo2e > best.unitCo2e) ? o : best;
+    }, null);
+
+    var rightChartBody = "";
+    if (chartTab === "footprint") {
+      var maxCo2 = res.orders.reduce(function (m, o) { return Math.max(m, o.co2e); }, 0.01);
+      rightChartBody = '<div class="chart-caption-line"><strong>圖表說明：</strong>系統依每段物理實重自動分攤整筆配送碳排，再除以數量直接產出<strong>單件產品配送碳足跡（kgCO₂e／袋或箱）</strong>，解決現行難以分攤至產品層級的痛點（點擊列查憑證）。</div>' +
+        '<div class="track-rows">' +
+        res.orders.map(function (o) {
+          var pctBar = Math.max(6, (o.co2e / maxCo2) * 86);
+          var shortItem = (o.item || "自訂品項").replace(/\s*\([^)]*\)/g, "");
+          return '<div class="footprint-row" data-jump-order="' + esc(o.id) + '">' +
+            '<div class="leg-label">訂單 ' + esc(o.id + " · " + o.stop.replace("車站", "")) + "<small>" + esc(shortItem) + " × " + o.qtyNum + esc(o.unitLabel) + "</small></div>" +
+            '<div class="footprint-bar-col">' +
+            '<div class="dual-bar-line"><div class="dual-bar-fill is-ok" style="width:' + pctBar.toFixed(1) + '%"></div><span class="dual-bar-val">' + fmt3(o.co2e) + " kgCO₂e（" + (o.co2Share * 100).toFixed(1) + "%）</span></div>" +
+            "</div>" +
+            '<div class="footprint-unit-col"><span class="unit-co2-pill">單件 ' + fmt4(o.unitCo2e) + " kg/" + esc(o.unitLabel) + "</span></div>" +
+            "</div>";
+        }).join("") +
+        "</div>";
+    } else {
+      var maxMoney = res.orders.reduce(function (m, o) { return Math.max(m, o.gross, o.allocatedCost); }, 500);
+      rightChartBody = '<div class="chart-caption-line"><strong>附加財務參考：</strong>每筆訂單原毛利（灰條）與動態分攤運費（綠／紅條）直接對照，協助順帶揪出遠距輕泡單的隱形運費虧損（點擊列查憑證）。</div>' +
+        '<div class="track-rows">' +
+        res.orders.map(function (o) {
+          var gp = Math.max(4, (o.gross / maxMoney) * 82);
+          var cp = Math.max(4, (o.allocatedCost / maxMoney) * 82);
+          return '<div class="margin-row' + (o.isLoss ? " is-loss" : "") + '" data-jump-order="' + esc(o.id) + '">' +
+            '<div class="leg-label">訂單 ' + esc(o.id + " · " + o.stop.replace("車站", "")) + "<small>計費重 " + fmt0(o.cw_kg) + " kg</small></div>" +
+            '<div class="dual-bars">' +
+            '<div class="dual-bar-line"><div class="dual-bar-fill is-gross" style="width:' + gp.toFixed(1) + '%"></div><span class="dual-bar-val">原毛利 $' + fmt0(o.gross) + "</span></div>" +
+            '<div class="dual-bar-line"><div class="dual-bar-fill ' + (o.isLoss ? "is-loss" : "is-ok") + '" style="width:' + cp.toFixed(1) + '%"></div><span class="dual-bar-val">分攤運費 $' + fmt1(o.allocatedCost) + "</span></div>" +
+            "</div>" +
+            '<div class="margin-net ' + (o.isLoss ? "txt-crimson" : "txt-forest") + '">' + sfmt1(o.netProfit) + " ›</div>" +
+            "</div>";
+        }).join("") +
+        '</div><div class="chart-legend-inline">' +
+        '<span class="legend-chip"><i class="donut-swatch" style="background:var(--oat)"></i>原始毛利（32.21%）</span>' +
+        '<span class="legend-chip"><i class="donut-swatch" style="background:var(--forest)"></i>分攤運費（正淨利）</span>' +
+        '<span class="legend-chip"><i class="donut-swatch" style="background:var(--crimson)"></i>分攤運費（虧損）</span>' +
+        "</div>";
+    }
 
     var rowsHtml = res.orders.map(function (o) {
       var netHtml = o.isLoss
-        ? '<span class="badge badge-crimson"><span class="dot"></span>' + sfmt1(o.netProfit) + " 虧損</span>"
+        ? '<span class="badge badge-crimson"><span class="dot"></span>' + sfmt1(o.netProfit) + "</span>"
         : '<span class="txt-forest">' + sfmt1(o.netProfit) + "</span>";
       var extraCols = isFull
-        ? "<td>" + fmt0(o.w_kg) + "</td><td>" + o.vol.toFixed(2) + "</td><td>" + o.cum_km.toFixed(1) + "</td><td>$" + fmt0(o.gross) + "</td><td>" + (o.costShare * 100).toFixed(1) + "%</td>"
+        ? "<td>" + fmt0(o.w_kg) + "</td><td>" + fmt1(o.cw_kg) + "</td><td>" + o.cum_km.toFixed(1) + "</td><td>$" + fmt0(o.gross) + "</td><td>" + netHtml + "</td>"
         : "";
       var chTag = o.deliveryChannel === "outsource_ltl" && res.activeMode === "hybrid"
         ? ' <span class="badge badge-amber">零擔分流</span>'
         : "";
-      return '<tr class="is-click' + (o.isLoss ? " is-loss" : "") + '" data-jump-order="' + esc(o.id) + '">' +
-        '<td class="col-left"><span class="cell-main">訂單 ' + esc(o.id) + " · " + esc(o.stop) + chTag + "</span></td>" +
-        "<td>" + fmt1(o.cw_kg) + "</td>" +
-        "<td><strong>$" + fmt1(o.allocatedCost) + "</strong></td>" +
-        "<td>" + fmt3(o.co2e) + "</td>" +
-        "<td>" + netHtml + "</td>" +
+      var shortItem = (o.item || "自訂品項").replace(/\s*\([^)]*\)/g, "");
+      return '<tr class="is-click" data-jump-order="' + esc(o.id) + '">' +
+        '<td class="col-left"><span class="cell-main">訂單 ' + esc(o.id) + " · " + esc(o.stop) + chTag + '</span><span class="cell-sub">' + esc(shortItem) + "</span></td>" +
+        "<td>" + o.qtyNum + " " + esc(o.unitLabel) + "</td>" +
+        '<td><strong class="txt-forest">' + fmt3(o.co2e) + "</strong></td>" +
+        '<td><span class="unit-co2-pill">' + fmt4(o.unitCo2e) + " /" + esc(o.unitLabel) + "</span></td>" +
+        "<td>" + (o.co2Share * 100).toFixed(1) + "%</td>" +
+        "<td>$" + fmt1(o.allocatedCost) + (o.isLoss ? ' <span class="badge badge-crimson" title="運費高於原毛利">虧損</span>' : "") + "</td>" +
         extraCols +
         "</tr>";
     }).join("");
 
-    var extraTh = isFull ? "<th>實重 (kg)</th><th>材積</th><th>累計距</th><th>原毛利</th><th>占比</th>" : "";
-    var extraFoot = isFull ? "<td>" + fmt0(tot.total_w_kg) + "</td><td>" + tot.total_vol_cbm.toFixed(2) + "</td><td>" + fmt1(tot.tour_km) + "</td><td>$" + fmt0(tot.total_gross) + "</td><td>100%</td>" : "";
+    var extraTh = isFull ? "<th>實重 (kg)</th><th>計費重 (kg)</th><th>累計距</th><th>原毛利</th><th>真實淨利</th>" : "";
+    var extraFoot = isFull ? "<td>" + fmt0(tot.total_w_kg) + "</td><td>" + fmt1(tot.total_cw_kg) + "</td><td>" + fmt1(tot.tour_km) + "</td><td>$" + fmt0(tot.total_gross) + '</td><td class="' + (tot.total_net < 0 ? "txt-crimson" : "txt-forest") + '">' + sfmt1(tot.total_net) + "</td>" : "";
 
-    var legDetailHtml = '<div class="leg-explain-callout"><strong>名詞提醒（「路段總運費」≠「單筆訂單運費」）：</strong>每一段路的「整車段費」是由當時<strong>所有還在車上的訂單</strong>按計費重共同平攤。卸貨下車後就不必再分攤後續路段；因此各筆訂單的最終運費 ＝ 它隨車經過每一段分攤金額的加總。</div>' +
-      '<div class="formula-bar code-id">運費：C_leg(j) = C_total × (d_j / D_tour) ， C_i = Σ [ C_leg(j) × CW_i / Σ(CW_onboard) ]<br/>碳排：E_i = (W_i / 1000) × D_cum,i × EF（物理實重逐段核算）</div>' +
+    var legDetailHtml = '<div class="leg-explain-callout"><strong>逐段卸貨碳排核算說明：</strong>車輛每完成一站卸貨，車上實重即隨之遞減。各路段碳排僅由<strong>該段仍在車上的訂單</strong>依物理實重比例共同分攤，卸貨後不再計入後續段碳排，因此各產品加總與全車總碳排誤差嚴格為 0.000。</div>' +
+      '<div class="formula-bar code-id">碳排（主軸）：E_i = Σ [ (W_onboard / 1000) × d_j × EF × (W_i / W_onboard) ] ， 單位產品碳足跡 = E_i / Qty_i<br/>運費（附加）：C_leg(j) = C_total × (d_j / D_tour) ， C_i = Σ [ C_leg(j) × CW_i / Σ(CW_onboard) ]</div>' +
       (isLtl
-        ? '<p style="font-size:var(--text-sm);color:var(--ink-secondary);">目前為外包零擔模式，各單獨立計費與獨立核算碳排。</p>'
-        : '<div class="table-wrap"><table class="data-table"><thead><tr><th class="col-center">段</th><th class="col-left">起訖站點</th><th>段距</th><th class="col-left">該段在車共同分攤訂單</th><th>在車實重(t)</th><th>在車計費重</th><th>段延噸公里</th><th>整車共攤段費</th><th>段碳排</th></tr></thead><tbody>' +
+        ? '<p style="font-size:var(--text-sm);color:var(--ink-secondary);">目前為外包零擔模式，各單依物理實重、直送距離與 GLEC v3.0 轉運網路係數 (×' + CALC.LTL_CARBON_FACTOR.toFixed(2) + ") 獨立核算碳排。</p>"
+        : '<div class="table-wrap"><table class="data-table"><thead><tr><th class="col-center">段</th><th class="col-left">起訖站點</th><th>段距</th><th class="col-left">該段在車共同分攤訂單</th><th>在車實重(t)</th><th>段延噸公里</th><th>段碳排 (kg)</th><th>附加：整車段費</th></tr></thead><tbody>' +
           res.routeLegs.map(function (l) {
-            return "<tr><td class='col-center'>" + l.legIndex + "</td><td class='col-left'>" + esc(l.from + " → " + l.to) + "</td><td>" + l.leg_km.toFixed(1) + "</td><td class='col-left'>" + esc(l.onboardOrderIds.join(", ")) + "</td><td>" + l.onboard_w_ton.toFixed(3) + "</td><td>" + fmt1(l.onboard_cw_kg) + "</td><td>" + l.legTkm.toFixed(3) + "</td><td>$" + fmt1(l.legCost) + "</td><td>" + l.legCo2e.toFixed(4) + "</td></tr>";
+            return "<tr><td class='col-center'>" + l.legIndex + "</td><td class='col-left'>" + esc(l.from + " → " + l.to) + "</td><td>" + l.leg_km.toFixed(1) + "</td><td class='col-left'>" + esc(l.onboardOrderIds.join(", ")) + "</td><td>" + l.onboard_w_ton.toFixed(3) + "</td><td>" + l.legTkm.toFixed(3) + "</td><td><strong>" + l.legCo2e.toFixed(4) + "</strong></td><td>$" + fmt1(l.legCost) + "</td></tr>";
           }).join("") + "</tbody></table></div>");
 
-    return '<section class="module-section" id="sec-carbon" aria-label="拆帳與碳排"><div class="stage-wrap">' +
+    return '<section class="module-section" id="sec-carbon" aria-label="產品碳排分攤"><div class="stage-wrap">' +
       '<div class="page-bar">' +
-      '<div class="page-bar-left"><h2 class="page-title">逐段動態拆帳與碳排</h2><span class="page-hint">' + esc(res.activeModeLabel) + " · 總和誤差 0.00</span></div>" +
+      '<div class="page-bar-left"><h2 class="page-title">產品碳排分攤與單件碳足跡</h2><span class="page-hint">' + esc(res.activeModeLabel) + " · ISO 14083 總和誤差 0.000</span></div>" +
       '<div class="page-bar-actions glide-bar" data-glide-bar>' +
       '<span class="glide-tt" aria-hidden="true"></span>' +
-      '<button type="button" class="btn" id="exportAllocBtn" aria-label="匯出拆帳與碳排明細 CSV">' + icon("download", 15) + " 匯出 CSV</button>" +
+      '<button type="button" class="btn" id="exportAllocBtn" aria-label="匯出產品碳排與運費明細 CSV">' + icon("download", 15) + " 匯出 CSV</button>" +
       "</div></div>" +
       '<section class="stat-grid-3">' +
-      '<div class="stat-card">' +
-      '<div class="stat-head"><span class="stat-label">總分攤運費</span><span class="badge">' + esc(res.weightStandard.label.split(" ")[0]) + "</span></div>" +
-      '<div class="stat-value-row"><div class="stat-value">NT$ ' + renderAnimatedNum("s3_cost", fmt1(tot.total_cost), tot.total_cost) + "</div></div>" +
-      '<div class="stat-foot"><span>' + esc(res.activeModeLabel) + "</span></div>" +
-      "</div>" +
       '<div class="stat-card is-forest">' +
-      '<div class="stat-head"><span class="stat-label">運輸段總碳排</span>' +
+      '<div class="stat-head"><span class="stat-label">運輸段總碳排（主軸）</span>' +
       '<div class="t-tabs is-compact" data-sliding-tabs="carbonStd"><span class="t-tabs-pill"></span>' + carbonTabs + "</div>" +
       "</div>" +
       '<div class="stat-value-row"><div class="stat-value">' + renderAnimatedNum("s3_co2", fmt3(tot.total_co2e), tot.total_co2e) + '<span class="stat-unit">kgCO₂e</span></div></div>' +
       '<div class="stat-foot"><span>' + fmt3(tot.total_tkm) + " t·km · 係數 " + res.carbonStandard.ef + "</span></div>" +
       "</div>" +
-      '<div class="stat-card ' + (tot.hiddenLossCount > 0 ? "is-crimson" : "is-forest") + '">' +
-      '<div class="stat-head"><span class="stat-label">隱藏虧損訂單</span><span class="badge ' + (tot.hiddenLossCount > 0 ? "badge-crimson" : "badge-forest") + '">' + (tot.hiddenLossCount > 0 ? "需調整定價" : "全數獲利") + "</span></div>" +
-      '<div class="stat-value-row"><div class="stat-value">' + renderAnimatedNum("s3_loss", String(tot.hiddenLossCount), tot.hiddenLossCount) + '<span class="stat-unit">筆' + (tot.hiddenLossCount ? "（" + tot.lossOrderIds.join("、") + "）" : "") + "</span></div></div>" +
-      '<div class="stat-foot"><span>' + (tot.hiddenLossCount ? ("合計實虧 -$" + fmt1(tot.hiddenLossSum)) : "總淨利 +$" + fmt1(tot.total_net)) + "</span></div>" +
+      '<div class="stat-card">' +
+      '<div class="stat-head"><span class="stat-label">平均單位產品碳足跡</span><span class="badge badge-forest">共 ' + tot.totalQty + " 件／袋／箱</span></div>" +
+      '<div class="stat-value-row"><div class="stat-value">' + renderAnimatedNum("s3_unit_co2", fmt4(tot.avgUnitCo2e), tot.avgUnitCo2e) + '<span class="stat-unit">kgCO₂e/件</span></div></div>' +
+      '<div class="stat-foot"><span>' + (maxUnitOrder ? ("最高：訂單 " + esc(maxUnitOrder.id) + "（" + fmt4(maxUnitOrder.unitCo2e) + " kg/" + esc(maxUnitOrder.unitLabel) + "）") : "依物理實重分攤") + "</span></div>" +
+      "</div>" +
+      '<div class="stat-card ' + (tot.hiddenLossCount > 0 ? "is-crimson" : "") + '">' +
+      '<div class="stat-head"><span class="stat-label">附加：總分攤運費</span><span class="badge ' + (tot.hiddenLossCount > 0 ? "badge-crimson" : "badge-forest") + '">' + (tot.hiddenLossCount > 0 ? (tot.hiddenLossCount + " 筆運費高於毛利") : "全數正獲利") + "</span></div>" +
+      '<div class="stat-value-row"><div class="stat-value">NT$ ' + renderAnimatedNum("s3_cost", fmt1(tot.total_cost), tot.total_cost) + "</div></div>" +
+      '<div class="stat-foot"><span>' + (tot.hiddenLossCount ? ("附加提醒：訂單 " + tot.lossOrderIds.join("、") + " 實虧 -$" + fmt1(tot.hiddenLossSum)) : "總淨利 +$" + fmt1(tot.total_net)) + "</span></div>" +
       "</div>" +
       "</section>" +
       '<section class="analytics-split">' +
-      buildFajrDonutCard(res) +
+      buildCarbonPieCard(res) +
       '<div class="card">' +
-      '<div class="card-head"><div><h3 class="card-title">各單原始毛利 vs. 分攤運費</h3></div></div>' +
+      '<div class="card-head"><div><h3 class="card-title">' + (chartTab === "footprint" ? "各產品配送碳排與單件碳足跡" : "附加參考：各單原毛利 vs. 分攤運費") + '</h3></div>' +
+      '<div class="t-tabs is-compact" data-sliding-tabs="stage3Chart"><span class="t-tabs-pill"></span>' + rightTabsHtml + "</div>" +
+      "</div>" +
       rightChartBody +
       "</div></section>" +
       '<section class="card">' +
-      '<div class="card-head"><div><h3 class="card-title">訂單拆帳明細</h3><div class="card-sub">點擊任一列即可跳轉檢視該筆毛利回寫與 ISO 14083 憑證</div></div>' +
-      '<label class="status-switch"><input type="checkbox" data-toggle-table="stage3"' + (isFull ? " checked" : "") + ' /><span class="sw-text-stack"><span class="sw-text-off">精簡 5 欄</span><span class="sw-text-on">完整 10 欄</span></span><span class="sw-track"><span class="sw-thumb"></span></span></label>' +
+      '<div class="card-head"><div><h3 class="card-title">訂單與產品碳排分攤明細</h3><div class="card-sub">點擊任一列即可跳轉檢視該筆 ISO 14083 訂單碳排憑證與附加財務回寫</div></div>' +
+      '<label class="status-switch"><input type="checkbox" data-toggle-table="stage3"' + (isFull ? " checked" : "") + ' /><span class="sw-text-stack"><span class="sw-text-off">精簡 6 欄</span><span class="sw-text-on">完整 11 欄</span></span><span class="sw-track"><span class="sw-thumb"></span></span></label>' +
       "</div>" +
-      '<div class="table-wrap"><table class="data-table"><thead><tr><th class="col-left">訂單與站點</th><th>計費重 (kg)</th><th>分攤運費</th><th>碳排 (kg)</th><th>真實淨利</th>' + extraTh + "</tr></thead><tbody>" +
+      '<div class="table-wrap"><table class="data-table"><thead><tr><th class="col-left">訂單與產品</th><th>數量</th><th>配送碳排 (kg)</th><th>單件碳足跡</th><th>碳排占比</th><th>分攤運費（附加）</th>' + extraTh + "</tr></thead><tbody>" +
       rowsHtml +
-      '</tbody><tfoot><tr><td class="col-left">合計（' + tot.orderCount + " 筆）</td><td>" + fmt1(tot.total_cw_kg) + "</td><td>$" + fmt1(tot.total_cost) + "</td><td>" + fmt3(tot.total_co2e) + '</td><td class="' + (tot.total_net < 0 ? "txt-crimson" : "txt-forest") + '">' + sfmt1(tot.total_net) + "</td>" + extraFoot + "</tr></tfoot></table></div>" +
+      '</tbody><tfoot><tr><td class="col-left">合計（' + tot.orderCount + " 筆）</td><td>" + tot.totalQty + " 件</td><td><strong>" + fmt3(tot.total_co2e) + "</strong></td><td>均 " + fmt4(tot.avgUnitCo2e) + "</td><td>100.0%</td><td>$" + fmt1(tot.total_cost) + "</td>" + extraFoot + "</tr></tfoot></table></div>" +
       "</section>" +
-      renderAccordion("legBreakdown", "核心計算公式與各路段整車共攤卸貨明細", "查看每段在車載重遞減與整車共攤過程", legDetailHtml) +
+      renderAccordion("legBreakdown", "ISO 14083 核心公式與各路段逐段卸貨載重明細", "查看每段在車實重遞減與碳排分攤過程", legDetailHtml) +
       "</div></section>";
   }
 
   // ========================================================================
-  // Module 4: 毛利回寫與 ISO 14083 憑證
+  // Module 4: 碳排憑證與報表（ISO 14083 產品與訂單級憑證為主＋附加毛利回寫參考）
   // ========================================================================
 
   function renderProfitSection(outcome) {
@@ -1114,42 +1174,72 @@
     var ratioPct = sel.gross > 0 ? (sel.allocatedCost / sel.gross) * 100 : 100;
     var fillPct = Math.min(100, Math.max(4, ratioPct));
     var certCode = "GERP-" + BASE.stockCode + "-2026-ORDER-" + sel.id;
+    var selScopeText = sel.deliveryChannel === "outsource_ltl"
+      ? ("Scope 3 委外零擔（GLEC ×" + CALC.LTL_CARBON_FACTOR.toFixed(2) + "）")
+      : (sel.deliveryChannel === "outsource_charter" ? "Scope 3 委外整趟包車" : "Scope 1 自營併車巡迴");
+    var selFormulaLine = sel.deliveryChannel === "outsource_ltl"
+      ? ((sel.w_kg / 1000).toFixed(3) + " t × " + sel.cum_km.toFixed(1) + " km × " + res.carbonStandard.ef + " × " + CALC.LTL_CARBON_FACTOR.toFixed(2))
+      : ((sel.w_kg / 1000).toFixed(3) + " t × " + sel.cum_km.toFixed(1) + " km × " + res.carbonStandard.ef + " kgCO₂e/tkm");
 
     var chipsHtml = res.orders.map(function (o) {
       var isAct = o.id === sel.id;
-      return '<button type="button" class="order-chip' + (isAct ? " is-active" : "") + (o.isLoss ? " is-loss" : "") + '" data-pick-order="' + esc(o.id) + '" aria-pressed="' + (isAct ? "true" : "false") + '">' +
-        '<span class="order-chip-name">' + (o.isLoss ? '<span class="dot" style="color:var(--crimson)"></span>' : "") + esc(o.id + " · " + o.stop) + "</span>" +
-        '<span class="order-chip-net ' + (o.isLoss ? "txt-crimson" : "txt-forest") + '">' + sfmt1(o.netProfit) + "</span>" +
+      return '<button type="button" class="order-chip' + (isAct ? " is-active" : "") + '" data-pick-order="' + esc(o.id) + '" aria-pressed="' + (isAct ? "true" : "false") + '">' +
+        '<span class="order-chip-name">' + esc(o.id + " · " + o.stop) + "</span>" +
+        '<span class="order-chip-net txt-forest">' + fmt3(o.co2e) + " kg</span>" +
         "</button>";
     }).join("");
 
     var advice = sel.isLoss
-      ? ("建議：訂單 " + sel.id + " 屬遠距輕泡貨（計費重 " + fmt1(sel.cw_kg) + " kg、載運 " + sel.cum_km.toFixed(1) + " km），宜調高免運門檻或採區間併單。")
-      : ("結論：訂單 " + sel.id + " 扣除精準運費後維持 +" + fmt1(sel.netProfit) + " 元淨利（運費占毛利 " + ratioPct.toFixed(1) + "%），屬健康獲利訂單。");
+      ? ("附加財務提醒：訂單 " + sel.id + " 屬遠距輕泡貨（計費重 " + fmt1(sel.cw_kg) + " kg、隨車 " + sel.cum_km.toFixed(1) + " km），在減碳最優順序下其分攤運費仍高於原毛利，建議搭配免運門檻或區間併單。")
+      : ("附加財務參考：訂單 " + sel.id + " 在低碳排程下扣除分攤運費後維持 +" + fmt1(sel.netProfit) + " 元淨利（運費占原毛利 " + ratioPct.toFixed(1) + "%），兼顧減碳與獲利。");
 
-    var auditTableHtml = '<div class="table-wrap"><table class="data-table"><thead><tr><th class="col-left">訂單站點</th><th>原毛利</th><th>分攤運費</th><th>真實淨利</th><th>碳排 (kg)</th><th>憑證編號</th></tr></thead><tbody>' +
+    var auditTableHtml = '<div class="table-wrap"><table class="data-table"><thead><tr><th class="col-left">訂單與產品</th><th>配送碳排 (kg)</th><th>單件碳足跡</th><th>分攤運費（附加）</th><th>真實淨利（附加）</th><th>憑證編號</th></tr></thead><tbody>' +
       res.orders.map(function (o) {
-        return '<tr class="is-click' + (o.id === sel.id ? " is-active" : "") + (o.isLoss ? " is-loss" : "") + '" data-pick-order="' + esc(o.id) + '">' +
-          '<td class="col-left"><span class="cell-main">訂單 ' + esc(o.id) + " · " + esc(o.stop) + "</span></td>" +
-          "<td>$" + fmt0(o.gross) + "</td><td>-$" + fmt1(o.allocatedCost) + "</td>" +
+        var shortItem = (o.item || "自訂品項").replace(/\s*\([^)]*\)/g, "");
+        return '<tr class="is-click' + (o.id === sel.id ? " is-active" : "") + '" data-pick-order="' + esc(o.id) + '">' +
+          '<td class="col-left"><span class="cell-main">訂單 ' + esc(o.id) + " · " + esc(o.stop) + '</span><span class="cell-sub">' + esc(shortItem) + " × " + o.qtyNum + esc(o.unitLabel) + "</span></td>" +
+          '<td><strong class="txt-forest">' + fmt3(o.co2e) + "</strong></td>" +
+          "<td>" + fmt4(o.unitCo2e) + " /" + esc(o.unitLabel) + "</td>" +
+          "<td>$" + fmt1(o.allocatedCost) + "</td>" +
           '<td class="' + (o.isLoss ? "txt-crimson" : "txt-forest") + '">' + sfmt1(o.netProfit) + "</td>" +
-          "<td>" + fmt3(o.co2e) + '</td><td class="code-id">GERP-' + esc(BASE.stockCode) + "-2026-ORDER-" + esc(o.id) + "</td></tr>";
+          '<td class="code-id">GERP-' + esc(BASE.stockCode) + "-2026-ORDER-" + esc(o.id) + "</td></tr>";
       }).join("") +
-      '</tbody><tfoot><tr><td class="col-left">合計</td><td>$' + fmt0(tot.total_gross) + "</td><td>-$" + fmt1(tot.total_cost) + '</td><td class="' + (tot.total_net < 0 ? "txt-crimson" : "txt-forest") + '">' + sfmt1(tot.total_net) + "</td><td>" + fmt3(tot.total_co2e) + "</td><td>誤差 0.00</td></tr></tfoot></table></div>";
+      '</tbody><tfoot><tr><td class="col-left">合計（誤差 0.000）</td><td><strong>' + fmt3(tot.total_co2e) + "</strong></td><td>均 " + fmt4(tot.avgUnitCo2e) + "</td><td>$" + fmt1(tot.total_cost) + '</td><td class="' + (tot.total_net < 0 ? "txt-crimson" : "txt-forest") + '">' + sfmt1(tot.total_net) + "</td><td>ISO 14083</td></tr></tfoot></table></div>";
 
-    return '<section class="module-section" id="sec-profit" aria-label="毛利與憑證"><div class="stage-wrap">' +
+    return '<section class="module-section" id="sec-profit" aria-label="碳排憑證與報表"><div class="stage-wrap">' +
       '<div class="page-bar">' +
-      '<div class="page-bar-left"><h2 class="page-title">毛利回寫與 ISO 14083 憑證</h2><span class="page-hint">切換訂單檢視真實損益與可列印碳排憑證</span></div>' +
+      '<div class="page-bar-left"><h2 class="page-title">ISO 14083 碳排憑證與車次報表</h2><span class="page-hint">切換訂單檢視可列印之訂單與產品級配送碳排憑證，並匯出完整車次碳排與運費報表</span></div>' +
       '<div class="page-bar-actions glide-bar" data-glide-bar>' +
       '<span class="glide-tt" aria-hidden="true"></span>' +
-      '<button type="button" class="btn" id="exportWbBtn" aria-label="匯出全車 ERP 回寫與憑證明細">' + icon("download", 15) + " 匯出 CSV</button>" +
+      '<button type="button" class="btn" id="exportWbBtn" aria-label="匯出車次碳排與運費報表 CSV">' + icon("download", 15) + " 匯出車次碳排與運費報表 (CSV)</button>" +
       '<button type="button" class="btn btn-forest" id="printCertBtn" aria-label="獨立列印或儲存本張 ISO 憑證 PDF">' + icon("printer", 15) + " 列印 PDF 憑證</button>" +
       "</div></div>" +
       '<div class="order-tabs-bar" role="group" aria-label="選擇訂單">' + chipsHtml + "</div>" +
       '<section class="stage4-split">' +
+      '<article class="cert-card">' +
+      '<div class="cert-top">' +
+      '<div><div class="cert-title">訂單與產品級運輸碳排憑證</div><div class="cert-sub">ISO 14083:2023 Well-to-Wheel Transport Chain GHG Certificate</div></div>' +
+      '<div class="cert-seal">ISO 14083<br/>已核驗</div>' +
+      "</div>" +
+      '<div class="cert-figure-row">' +
+      '<div><div style="font-size:var(--text-md);font-weight:700;">訂單 ' + esc(sel.id + " · " + sel.stop) + '</div><div style="font-size:var(--text-sm);color:var(--ink-secondary);margin-top:2px;">' + esc(sel.item || "自訂品項") + " × " + sel.qtyNum + " " + esc(sel.unitLabel) + '</div><div style="font-size:var(--text-xs);color:var(--ink-muted);margin-top:3px;">' + selFormulaLine + "</div></div>" +
+      '<div style="text-align:right;"><div class="cert-big-num">' + renderAnimatedNum("s4_co2", fmt3(sel.co2e), sel.co2e) + '</div><div style="font-size:var(--text-xs);font-weight:600;color:var(--ink-muted);">kgCO₂e（占本趟 ' + (sel.co2Share * 100).toFixed(1) + "%）</div></div>" +
+      "</div>" +
+      '<div class="cert-unit-banner">' +
+      '<span>單位產品配送碳足跡</span>' +
+      '<strong>' + fmt4(sel.unitCo2e) + " kgCO₂e / " + esc(sel.unitLabel) + "</strong>" +
+      "</div>" +
+      '<div class="cert-meta-2col">' +
+      '<div><div class="cert-meta-k">託運企業與發貨倉</div><div class="cert-meta-v">' + esc(BASE.company.replace("股份有限公司", "") + " (" + BASE.stockCode + ") · " + state.depot) + "</div></div>" +
+      '<div><div class="cert-meta-k">憑證編號</div><div class="cert-meta-v code-id">' + esc(certCode) + "</div></div>" +
+      '<div><div class="cert-meta-k">國際排放標準與範疇</div><div class="cert-meta-v">' + esc(res.carbonStandard.source + " · " + selScopeText) + "</div></div>" +
+      '<div><div class="cert-meta-k">物理實重與載運里程</div><div class="cert-meta-v">' + fmt0(sel.w_kg) + " kg · 累計 " + sel.cum_km.toFixed(1) + " km</div></div>" +
+      "</div>" +
+      '<div class="cert-foot"><span>全車 ' + tot.orderCount + " 筆總碳排加總驗算（誤差 0.000）</span><span>" + fmt3(tot.total_co2e) + " kgCO₂e</span></div>" +
+      "</article>" +
       '<div class="card no-print">' +
-      '<div class="card-head"><div><h3 class="card-title">訂單 ' + esc(sel.id + " · " + sel.stop) + ' 毛利回寫</h3><div class="card-sub">' + (sel.deliveryChannel === "outsource_ltl" ? "獨立外包零擔直送" : "自營併車巡迴") + " · 實重 " + fmt0(sel.w_kg) + " kg · 材積 " + sel.vol.toFixed(2) + " CBM · 載運 " + sel.cum_km.toFixed(1) + ' km</div></div>' +
-      '<span class="badge ' + (sel.isLoss ? "badge-crimson" : "badge-forest") + '"><span class="dot"></span>' + (sel.isLoss ? "隱藏虧損" : "正向獲利") + "</span></div>" +
+      '<div class="card-head"><div><h3 class="card-title">附加：運費與毛利回寫參考</h3><div class="card-sub">德麥 2025 毛利率 32.21% · 計費重 ' + fmt1(sel.cw_kg) + " kg · 載運 " + sel.cum_km.toFixed(1) + ' km</div></div>' +
+      '<span class="badge ' + (sel.isLoss ? "badge-crimson" : "badge-forest") + '"><span class="dot"></span>' + (sel.isLoss ? "附加提醒：虧損" : "正向獲利") + "</span></div>" +
       '<div class="eq-strip">' +
       '<div class="eq-cell"><div class="eq-cell-k">ERP 原始毛利</div><div class="eq-cell-v">+$' + fmt0(sel.gross) + "</div></div>" +
       '<div class="eq-cell"><div class="eq-cell-k">分攤運費（' + (sel.costShare * 100).toFixed(1) + '%）</div><div class="eq-cell-v">-$' + fmt1(sel.allocatedCost) + "</div></div>" +
@@ -1164,25 +1254,8 @@
       "</div>" +
       '<div class="advice-note' + (sel.isLoss ? " is-loss" : "") + '">' + esc(advice) + "</div>" +
       "</div>" +
-      '<article class="cert-card">' +
-      '<div class="cert-top">' +
-      '<div><div class="cert-title">訂單級運輸溫室氣體排放憑證</div><div class="cert-sub">ISO 14083:2023 Well-to-Wheel Transport Chain GHG Certificate</div></div>' +
-      '<div class="cert-seal">ISO 14083<br/>已核驗</div>' +
-      "</div>" +
-      '<div class="cert-figure-row">' +
-      '<div><div style="font-size:var(--text-md);font-weight:700;">訂單 ' + esc(sel.id + " · " + sel.stop) + '</div><div style="font-size:var(--text-xs);color:var(--ink-muted);margin-top:3px;">' + (sel.w_kg / 1000).toFixed(3) + " t × " + sel.cum_km.toFixed(1) + " km × " + res.carbonStandard.ef + " kgCO₂e/tkm</div></div>" +
-      '<div style="text-align:right;"><div class="cert-big-num">' + renderAnimatedNum("s4_co2", fmt3(sel.co2e), sel.co2e) + '</div><div style="font-size:var(--text-xs);font-weight:600;color:var(--ink-muted);">kgCO₂e（占本趟 ' + (sel.co2Share * 100).toFixed(1) + "%）</div></div>" +
-      "</div>" +
-      '<div class="cert-meta-2col">' +
-      '<div><div class="cert-meta-k">託運企業與發貨倉</div><div class="cert-meta-v">' + esc(BASE.company.replace("股份有限公司", "") + " (" + BASE.stockCode + ") · " + state.depot) + "</div></div>" +
-      '<div><div class="cert-meta-k">憑證編號</div><div class="cert-meta-v code-id">' + esc(certCode) + "</div></div>" +
-      '<div><div class="cert-meta-k">國際排放係數</div><div class="cert-meta-v">' + esc(res.carbonStandard.source) + "</div></div>" +
-      '<div><div class="cert-meta-k">出貨方案與載貨里程</div><div class="cert-meta-v">' + esc(res.activeModeLabel) + " · " + fmt1(tot.tour_km) + " km</div></div>" +
-      "</div>" +
-      '<div class="cert-foot"><span>全車 ' + tot.orderCount + " 筆總碳排加總驗算（誤差 0.000）</span><span>" + fmt3(tot.total_co2e) + " kgCO₂e</span></div>" +
-      "</article>" +
       "</section>" +
-      renderAccordion("batchAudit", "全車 " + tot.orderCount + " 筆毛利回寫與憑證總核對表", "總淨利 " + sfmt1(tot.total_net) + " 元 · 點擊列切換訂單", auditTableHtml, "no-print") +
+      renderAccordion("batchAudit", "全車 " + tot.orderCount + " 筆車次碳排與運費總核對表", "總碳排 " + fmt3(tot.total_co2e) + " kgCO₂e · 點擊列切換訂單", auditTableHtml, "no-print") +
       "</div></section>";
   }
 
@@ -2104,6 +2177,11 @@
             stop: afterOrder.stop,
             fromChannel: fromCh,
             toChannel: ch,
+            beforeTotalCo2e: beforeRes.totals.total_co2e,
+            afterTotalCo2e: afterRes.totals.total_co2e,
+            co2Diff: afterRes.totals.total_co2e - beforeRes.totals.total_co2e,
+            beforeOrderCo2e: beforeOrder.co2e,
+            afterOrderCo2e: afterOrder.co2e,
             beforeTotalCost: beforeRes.totals.total_cost,
             afterTotalCost: afterRes.totals.total_cost,
             costDiff: afterRes.totals.total_cost - beforeRes.totals.total_cost,
@@ -2192,7 +2270,7 @@
       state.depotCoords = Object.assign({}, BASE.depotCoords || { lat: 25.0672, lng: 121.4526 });
       state.skus = cloneSkus(BASE.skuCatalog);
       state.orders = cloneOrders(BASE.orders);
-      state.sourceLabel = "德麥 113 年財報基準";
+      state.sourceLabel = "德麥 2025 財報基準";
       state.errorMsg = "";
       state.routeMode = "auto";
       state.modeOverride = null;
@@ -2202,7 +2280,7 @@
       state.csvMenuOpen = false;
       state.mapFitNext = true;
       render();
-      pushToast("已恢復德麥 113 年真實基準 6 筆並自動最佳化");
+      pushToast("已恢復德麥 2025 真實基準 6 筆並套用減碳最佳化");
     }
     var rBase = document.getElementById("restoreBaselineBtn");
     if (rBase) rBase.addEventListener("click", restoreBase);

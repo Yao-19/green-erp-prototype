@@ -3209,3 +3209,105 @@ button, input, select {
     justify-content: space-between;
   }
 }
+
+/* Carbon-First Warm V1 Helpers (100% V1 Warm Rounded Tokens) */
+.mode-secondary-cost {
+  font-size: var(--text-xs);
+  font-weight: 600;
+  color: var(--ink-muted);
+  margin-top: 6px;
+  font-variant-numeric: tabular-nums;
+}
+
+.footprint-row {
+  display: grid;
+  grid-template-columns: 145px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 11px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-inset);
+  cursor: pointer;
+  transition: background-color var(--dur-fast) var(--ease-erp), transform var(--dur-fast) var(--ease-erp);
+}
+
+.footprint-row:hover {
+  background-color: var(--bg-subtle);
+  transform: translateX(2px);
+}
+
+.footprint-bar-col {
+  min-width: 0;
+}
+
+.footprint-unit-col {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.unit-co2-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  border-radius: var(--radius-full);
+  background-color: var(--forest-soft);
+  color: var(--forest-ink);
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.cert-unit-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: var(--radius-sm);
+  background-color: var(--bg-inset);
+  border: 1px solid var(--border-strong);
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+}
+
+.cert-unit-banner strong {
+  font-size: var(--text-md);
+  color: var(--forest-ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.dispatch-weight-cell,
+.dispatch-weight-cell .cell-sub {
+  white-space: nowrap;
+}
+
+@media (max-width: 820px) {
+  .footprint-row {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+  .footprint-unit-col {
+    text-align: left;
+  }
+}
+
+@media (max-width: 560px) {
+  .cert-title {
+    font-size: 1rem;
+    line-height: 1.35;
+    text-wrap: balance;
+  }
+  .cert-unit-banner {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 4px;
+  }
+}
+
+@media (max-width: 440px) {
+  .hp-item {
+    padding: 5px 7px;
+    font-size: 12px;
+  }
+}
